@@ -3,8 +3,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:allowBackup="false"
-        android:label="Unraid Manager"
-        android:icon="@android:drawable/ic_menu_manage"
+        android:label="Unmanager"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.App">
         <provider

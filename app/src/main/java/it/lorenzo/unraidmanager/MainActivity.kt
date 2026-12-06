@@ -97,7 +97,7 @@ fun ConnectScreen(vm: MainVM) {
     var key by remember { mutableStateOf(vm.saved.key) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Spacer(Modifier.height(24.dp))
-        Text("Unraid Manager", style = MaterialTheme.typography.headlineMedium)
+        Text("Unmanager", style = MaterialTheme.typography.headlineMedium)
         Text(
             tr("Connessione via SSH: funziona con qualsiasi versione di Unraid. Abilita SSH in Impostazioni → Management Access.",
                 "Connects over SSH: works with any Unraid version. Enable SSH in Settings → Management Access."),
