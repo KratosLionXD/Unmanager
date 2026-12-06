@@ -104,7 +104,7 @@ class UnraidClient(private val server: Server) {
         val raw = exec(
             "cat /etc/unraid-version; echo @@; (uptime -p 2>/dev/null || uptime); echo @@; cat /proc/loadavg; echo @@; " +
                 "grep -E 'MemTotal|MemAvailable' /proc/meminfo; echo @@; grep -E '^mdState' /var/local/emhttp/var.ini; echo @@; " +
-                "df -hP /mnt/user /mnt/cache /boot 2>/dev/null",
+                "df -hP 2>/dev/null",
         )
         val p = raw.split("@@").map { it.trim() }
         fun part(i: Int) = p.getOrElse(i) { "" }
@@ -116,10 +116,12 @@ class UnraidClient(private val server: Server) {
         val total = mem["MemTotal"] ?: 1L
         val used = total - (mem["MemAvailable"] ?: 0L)
         val arr = Regex("\"([^\"]+)\"").find(part(4))?.groupValues?.get(1) ?: "?"
+        val skip = setOf("/mnt/user0", "/mnt/rootshare")
         val disks = part(5).lines().drop(1).mapNotNull {
-            val c = it.trim().split(Regex("\\s+"))
+            val c = it.trim().split(Regex("\s+"))
             if (c.size < 6) null else DiskUse(c[5], c[1], c[2], c[4].trimEnd('%').toIntOrNull() ?: 0)
-        }
+        }.filter { (it.mount == "/boot" || it.mount.startsWith("/mnt/")) && it.mount !in skip }
+            .sortedWith(compareBy({ it.mount != "/mnt/user" }, { it.mount }))
         return SysInfo(
             version, part(1), part(2).split(" ").take(3).joinToString(" "),
             (used * 100 / total).toInt(), "%.1f / %.1f GB".format(used / 1048576.0, total / 1048576.0),
