@@ -58,8 +58,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     }
 
     fun setLang(l: String) { L.lang = l; settings.edit().putString("lang", l).apply() }
-    fun setTheme(t: String) { theme = t; settings.edit().putString("theme", t).apply() }
-    fun setAutoLogin(b: Boolean) { autoLogin = b; settings.edit().putBoolean("autologin", b).apply() }
+    fun changeTheme(t: String) { theme = t; settings.edit().putString("theme", t).apply() }
+    fun changeAutoLogin(b: Boolean) { autoLogin = b; settings.edit().putBoolean("autologin", b).apply() }
 
     private fun prefs() = runCatching {
         val ctx = getApplication<Application>()
@@ -117,7 +117,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         disconnect()
         prefs().edit().remove("password").remove("key").apply()
         saved = saved.copy(password = "", key = "")
-        setAutoLogin(false)
+        changeAutoLogin(false)
     }
 
     fun refreshInfo() = io { info = c().sysInfo() }

@@ -99,8 +99,8 @@ fun ConnectScreen(vm: MainVM) {
         OutlinedTextField(pass, { pass = it }, label = { Text(tr("Password (o passphrase della chiave)", "Password (or key passphrase)")) }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
         OutlinedTextField(key, { key = it }, label = { Text(tr("Chiave privata SSH PEM (opzionale)", "SSH private key PEM (optional)")) }, minLines = 3, maxLines = 5, modifier = Modifier.fillMaxWidth())
-        Row(Modifier.clickable { vm.setAutoLogin(!vm.autoLogin) }, verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(vm.autoLogin, { vm.setAutoLogin(it) })
+        Row(Modifier.clickable { vm.changeAutoLogin(!vm.autoLogin) }, verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(vm.autoLogin, { vm.changeAutoLogin(it) })
             Text(tr("Accedi automaticamente all'apertura", "Sign in automatically on launch"))
         }
         Button(
@@ -169,13 +169,13 @@ fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text(tr("Tema", "Theme"), style = MaterialTheme.typography.titleMedium)
             listOf("system" to tr("Come il sistema", "System default"), "light" to tr("Chiaro", "Light"), "dark" to tr("Scuro", "Dark")).forEach { (code, name) ->
-                Row(Modifier.fillMaxWidth().clickable { vm.setTheme(code) }, verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(vm.theme == code, { vm.setTheme(code) }); Text(name)
+                Row(Modifier.fillMaxWidth().clickable { vm.changeTheme(code) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(vm.theme == code, { vm.changeTheme(code) }); Text(name)
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            Row(Modifier.fillMaxWidth().clickable { vm.setAutoLogin(!vm.autoLogin) }, verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(vm.autoLogin, { vm.setAutoLogin(it) })
+            Row(Modifier.fillMaxWidth().clickable { vm.changeAutoLogin(!vm.autoLogin) }, verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(vm.autoLogin, { vm.changeAutoLogin(it) })
                 Text(tr("Accedi automaticamente all'apertura", "Sign in automatically on launch"))
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
