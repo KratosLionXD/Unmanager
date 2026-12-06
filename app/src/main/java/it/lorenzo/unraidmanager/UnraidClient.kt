@@ -118,7 +118,7 @@ class UnraidClient(private val server: Server) {
         val arr = Regex("\"([^\"]+)\"").find(part(4))?.groupValues?.get(1) ?: "?"
         val skip = setOf("/mnt/user0", "/mnt/rootshare")
         val disks = part(5).lines().drop(1).mapNotNull {
-            val c = it.trim().split(Regex("\s+"))
+            val c = it.trim().split(Regex("[ \t]+"))
             if (c.size < 6) null else DiskUse(c[5], c[1], c[2], c[4].trimEnd('%').toIntOrNull() ?: 0)
         }.filter { (it.mount == "/boot" || it.mount.startsWith("/mnt/")) && it.mount !in skip }
             .sortedWith(compareBy({ it.mount != "/mnt/user" }, { it.mount }))
