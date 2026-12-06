@@ -34,6 +34,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.TransformOrigin
@@ -205,6 +208,17 @@ fun LiveIcon(tab: Tab, active: Boolean) {
         FolderIcon(open, LocalContentColor.current, Modifier.graphicsLayer { scaleX = grow; scaleY = grow })
         return
     }
+    if (tab == Tab.Term) {
+        // il trattino lampeggia finché la scheda è attiva; altrimenti resta fisso
+        val inf = rememberInfiniteTransition(label = "cursor")
+        val blink by inf.animateFloat(
+            1f, 0f,
+            infiniteRepeatable(keyframes { durationMillis = 1000; 1f at 0; 1f at 499; 0f at 500; 0f at 999 }),
+            label = "blink",
+        )
+        TerminalIcon(if (active) blink else 1f, LocalContentColor.current, Modifier.graphicsLayer { scaleX = grow; scaleY = grow })
+        return
+    }
     Icon(
         tab.icon, tab.label,
         Modifier.graphicsLayer {
@@ -215,7 +229,7 @@ fun LiveIcon(tab: Tab, active: Boolean) {
                 Tab.Docker -> if (v < .5f) translationY = -7.dp.toPx() * kotlin.math.sin(minOf(v * 2, 1f) * Math.PI.toFloat()) // il container fa un saltello
                 Tab.Vm -> rotationZ = 14f * fade * kotlin.math.sin(v * Math.PI.toFloat() * 5) // lo schermo si inclina
                 Tab.Files -> {} // disegnata a parte (FolderIcon)
-                Tab.Term -> alpha = if (v < .8f && kotlin.math.sin(v * Math.PI.toFloat() * 6) < 0) .35f else 1f // il cursore lampeggia
+                Tab.Term -> {} // disegnata a parte (TerminalIcon)
             }
         },
     )
@@ -247,6 +261,19 @@ fun FolderIcon(open: Float, color: Color, modifier: Modifier = Modifier) {
         withTransform({ scale(1f, 1f - .4f * open, Offset(12 * u, 20 * u)) }) {
             drawRoundRect(color, Offset(3 * u, 10 * u), Size(18 * u, 10 * u), r(2f))
         }
+    }
+}
+
+/** Finestra di terminale con prompt ">" e trattino "_"; cursorAlpha comanda il lampeggio del trattino. */
+@Composable
+fun TerminalIcon(cursorAlpha: Float, color: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(24.dp)) {
+        val u = size.width / 24f
+        val w = Stroke(2f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(color, Offset(3 * u, 4 * u), Size(18 * u, 16 * u), CornerRadius(2.5f * u), style = w)
+        val chevron = Path().apply { moveTo(7 * u, 9 * u); lineTo(11 * u, 12 * u); lineTo(7 * u, 15 * u) }
+        drawPath(chevron, color, style = w)
+        drawLine(color.copy(alpha = cursorAlpha), Offset(13 * u, 15.5f * u), Offset(17 * u, 15.5f * u), 2f * u, StrokeCap.Round)
     }
 }
 
