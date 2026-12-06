@@ -21,6 +21,7 @@ data class Container(
     val id: String, val name: String, val image: String,
     val state: String, val status: String,
     val cpu: String = "", val mem: String = "",
+    val icon: String = "", val webui: String = "", val ports: String = "",
 ) { val running get() = state == "running"; val paused get() = state == "paused" }
 
 data class RemoteFile(val name: String, val path: String, val isDir: Boolean, val size: Long, val mtime: Long)
@@ -62,25 +63,33 @@ class UnraidClient(private val server: Server) {
 
     fun close() { session?.disconnect(); session = null }
 
+    @Volatile var lastOpenMs = 0L
+    @Volatile var lastRunMs = 0L
+
     fun exec(cmd: String, timeoutMs: Int = 30000): String {
+        val t0 = System.currentTimeMillis()
         val ch = live().openChannel("exec") as ChannelExec
         ch.setCommand(cmd)
         val out = ByteArrayOutputStream()
         ch.setErrStream(out)
         val input = ch.inputStream
         ch.connect(10000)
-        val buf = ByteArray(8192)
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val t1 = System.currentTimeMillis()
+        var timedOut = false
+        // Lettura bloccante (nessun polling): i dati arrivano subito; il watchdog chiude il canale allo scadere.
+        val watchdog = Thread {
+            try { Thread.sleep(timeoutMs.toLong()); timedOut = true; ch.disconnect() } catch (_: InterruptedException) {}
+        }.also { it.isDaemon = true; it.start() }
         try {
+            val buf = ByteArray(8192)
             while (true) {
-                while (input.available() > 0) {
-                    val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n)
-                }
-                if (ch.isClosed && input.available() == 0) break
-                if (System.currentTimeMillis() > deadline) { out.write("\n[timeout]".toByteArray()); break }
-                Thread.sleep(30)
+                val n = try { input.read(buf) } catch (e: java.io.IOException) { -1 }
+                if (n < 0) break
+                synchronized(out) { out.write(buf, 0, n) }
             }
-        } finally { ch.disconnect() }
+        } finally { watchdog.interrupt(); ch.disconnect() }
+        lastOpenMs = t1 - t0; lastRunMs = System.currentTimeMillis() - t1
+        if (timedOut) out.write("\n[timeout]".toByteArray())
         return out.toString("UTF-8")
     }
 
@@ -121,18 +130,22 @@ class UnraidClient(private val server: Server) {
     fun power(reboot: Boolean) { exec(if (reboot) "nohup sh -c 'sleep 1; reboot' >/dev/null 2>&1 &" else "nohup sh -c 'sleep 1; poweroff' >/dev/null 2>&1 &") }
 
     // ---------- Docker ----------
-    fun containers(): List<Container> {
-        val list = exec("docker ps -a --format '{{json .}}'").lines().filter { it.startsWith("{") }.map {
-            val j = JSONObject(it)
-            Container(j.optString("ID"), j.optString("Names"), j.optString("Image"), j.optString("State"), j.optString("Status"))
-        }
-        val stats = runCatching {
-            exec("docker stats --no-stream --format '{{json .}}'", 20000).lines().filter { it.startsWith("{") }
-                .associate { val j = JSONObject(it); j.optString("ID") to (j.optString("CPUPerc") to j.optString("MemUsage").substringBefore(" /")) }
-        }.getOrDefault(emptyMap())
-        return list.map { c -> stats[c.id]?.let { c.copy(cpu = it.first, mem = it.second) } ?: c }
-            .sortedWith(compareByDescending<Container> { it.running }.thenBy { it.name.lowercase() })
-    }
+    fun containers(): List<Container> =
+        exec(
+            "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|" +
+                "{{.Label \"net.unraid.docker.icon\"}}|{{.Label \"net.unraid.docker.webui\"}}|{{.Ports}}'",
+        ).lines().mapNotNull {
+            val f = it.split("|")
+            if (f.size < 8) null else Container(f[0], f[1], f[2], f[3], f[4], icon = f[5], webui = f[6], ports = f[7])
+        }.sortedWith(compareByDescending<Container> { it.running }.thenBy { it.name.lowercase() })
+
+    /** id -> (cpu, mem). Lento (campiona ogni container): va chiamato dopo aver mostrato la lista. */
+    fun stats(): Map<String, Pair<String, String>> = runCatching {
+        exec("docker stats --no-stream --format '{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}'", 25000).lines().mapNotNull {
+            val f = it.split("|")
+            if (f.size < 3) null else f[0] to (f[1] to f[2].substringBefore(" /"))
+        }.toMap()
+    }.getOrDefault(emptyMap())
 
     fun docker(action: String, id: String) = exec("docker $action ${q(id)} 2>&1", 60000)
     fun dockerLogs(id: String) = exec("docker logs --tail 300 ${q(id)} 2>&1")
@@ -162,4 +175,21 @@ class UnraidClient(private val server: Server) {
     fun mkdir(path: String) = sftp { it.mkdir(path) }
     fun rename(from: String, to: String) = sftp { it.rename(from, to) }
     fun delete(path: String) = exec("rm -rf -- ${q(path)} 2>&1")
+
+    fun move(from: String, toDir: String) = exec("mv -n -- ${q(from)} ${q(toDir.trimEnd('/') + "/")} 2>&1")
+    fun copy(from: String, toDir: String) = exec("cp -a -n -- ${q(from)} ${q(toDir.trimEnd('/') + "/")} 2>&1", 300000)
+    fun fileSize(path: String): Long = sftp { it.stat(path).size }
+
+    fun readText(path: String, max: Int = 1_000_000): String = sftp { ch ->
+        ch.get(path).use { ins ->
+            val buf = ByteArray(max); var n = 0
+            while (n < max) { val r = ins.read(buf, n, max - n); if (r < 0) break; n += r }
+            String(buf, 0, n, Charsets.UTF_8)
+        }
+    }
+
+    /** Legge da `skip` in poi e passa lo stream a `block` (usato dal server di streaming locale). */
+    fun <T> readFrom(path: String, skip: Long, block: (InputStream) -> T): T = sftp { ch ->
+        ch.get(path, null as com.jcraft.jsch.SftpProgressMonitor?, skip).use(block)
+    }
 }

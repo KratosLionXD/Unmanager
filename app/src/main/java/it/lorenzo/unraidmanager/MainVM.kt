@@ -3,20 +3,34 @@ package it.lorenzo.unraidmanager
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.File
+
+/** Lingua corrente: tr("italiano", "english"). */
+object L { var lang by mutableStateOf("it") }
+fun tr(it: String, en: String) = if (L.lang == "en") en else it
+
+data class Pick(val file: RemoteFile, val copy: Boolean, val path: String, val dirs: List<RemoteFile>)
+data class ExternalOpen(val uri: Uri, val mime: String)
 
 class MainVM(app: Application) : AndroidViewModel(app) {
     private var client: UnraidClient? = null
+    private var stream: StreamServer? = null
+    private val settings = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    var theme by mutableStateOf(settings.getString("theme", "system") ?: "system")
+    var autoLogin by mutableStateOf(settings.getBoolean("autologin", false))
     var saved by mutableStateOf(loadServer())
     var connected by mutableStateOf(false)
     var connecting by mutableStateOf(false)
@@ -31,6 +45,21 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     var logTitle by mutableStateOf<String?>(null)
     var logText by mutableStateOf("")
     val term = mutableStateListOf<String>()
+
+    var viewImage by mutableStateOf<File?>(null)
+    var viewText by mutableStateOf<Pair<String, String>?>(null)
+    var external by mutableStateOf<ExternalOpen?>(null)
+    var pick by mutableStateOf<Pick?>(null)
+
+    init {
+        L.lang = settings.getString("lang", null) ?: if (java.util.Locale.getDefault().language == "it") "it" else "en"
+        File(app.cacheDir, "open").deleteRecursively()
+        if (autoLogin && saved.host.isNotBlank()) connect(saved)
+    }
+
+    fun setLang(l: String) { L.lang = l; settings.edit().putString("lang", l).apply() }
+    fun setTheme(t: String) { theme = t; settings.edit().putString("theme", t).apply() }
+    fun setAutoLogin(b: Boolean) { autoLogin = b; settings.edit().putBoolean("autologin", b).apply() }
 
     private fun prefs() = runCatching {
         val ctx = getApplication<Application>()
@@ -64,37 +93,65 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             try {
                 val cl = UnraidClient(s)
                 cl.connect()
-                client = cl
+                client = cl; stream = StreamServer(cl)
                 prefs().edit().putString("host", s.host).putInt("port", s.port).putString("user", s.user)
                     .putString("password", s.password).putString("key", s.key).apply()
                 saved = s
                 connected = true
                 refreshInfo(); refreshFiles("/mnt")
             } catch (e: Exception) {
-                message = "Connessione fallita: ${e.message}"
+                message = tr("Connessione fallita: ", "Connection failed: ") + e.message
             }
             connecting = false
         }
     }
 
     fun disconnect() {
+        stream?.stop(); stream = null
         client?.close(); client = null; connected = false
         info = null; containers = emptyList(); vms = emptyList(); files = emptyList(); term.clear()
     }
 
+    /** Esci e dimentica password e chiave salvate. */
+    fun logout() {
+        disconnect()
+        prefs().edit().remove("password").remove("key").apply()
+        saved = saved.copy(password = "", key = "")
+        setAutoLogin(false)
+    }
+
     fun refreshInfo() = io { info = c().sysInfo() }
-    fun refreshDocker() = io { containers = c().containers() }
     fun refreshVms() = io { vms = c().vms() }
+    fun refreshDocker() {
+        io { containers = c().containers() }.invokeOnCompletion { loadStats() }
+    }
+
+    // Le statistiche arrivano dopo, senza bloccare la lista.
+    private fun loadStats() = io(busy = false) {
+        val st = c().stats()
+        containers = containers.map { ct -> st[ct.id]?.let { ct.copy(cpu = it.first, mem = it.second) } ?: ct }
+    }
 
     fun docker(action: String, ct: Container) = io {
         val out = c().docker(action, ct.id)
-        if (action == "rm") message = "Container ${ct.name} rimosso" else if (out.contains("Error")) message = out.trim()
+        if (action.startsWith("rm")) message = tr("Container ${ct.name} rimosso", "Container ${ct.name} removed") else if (out.contains("Error")) message = out.trim()
         containers = c().containers()
+        loadStats()
+    }
+
+    /** URL della WebUI del container (etichetta Unraid), con [IP] e [PORT:n] sostituiti. */
+    fun webUrl(ct: Container): String? {
+        if (ct.webui.isBlank()) return null
+        val u = ct.webui.replace("[IP]", saved.host)
+        return Regex("\\[PORT:(\\d+)]").replace(u) { m ->
+            val cp = m.groupValues[1]
+            Regex(":(\\d+)->$cp/tcp").find(ct.ports)?.groupValues?.get(1) ?: cp
+        }
     }
 
     fun showLogs(ct: Container) = io {
-        logTitle = ct.name; logText = "Caricamento..."
-        logText = c().dockerLogs(ct.id).ifBlank { "(nessun log)" }
+        logTitle = ct.name; logText = tr("Caricamento...", "Loading...")
+        logText = c().dockerLogs(ct.id).ifBlank { tr("(nessun log)", "(no logs)") }
     }
 
     fun closeLogs() { logTitle = null }
@@ -105,7 +162,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         vms = c().vms()
     }
 
-    fun power(reboot: Boolean) = io { c().power(reboot); message = if (reboot) "Riavvio inviato" else "Spegnimento inviato" }
+    fun power(reboot: Boolean) = io { c().power(reboot); message = if (reboot) tr("Riavvio inviato", "Reboot sent") else tr("Spegnimento inviato", "Shutdown sent") }
 
     fun refreshFiles(p: String = path) = io {
         files = c().list(p); path = p
@@ -124,13 +181,64 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun download(f: RemoteFile, uri: Uri) = io {
         val ctx = getApplication<Application>()
         ctx.contentResolver.openOutputStream(uri)!!.use { c().download(f.path, it) }
-        message = "Scaricato: ${f.name}"
+        message = tr("Scaricato: ${f.name}", "Downloaded: ${f.name}")
     }
 
     fun upload(uri: Uri, name: String) = io {
         val ctx = getApplication<Application>()
         ctx.contentResolver.openInputStream(uri)!!.use { c().upload(it, path.trimEnd('/') + "/" + name) }
-        files = c().list(path); message = "Caricato: $name"
+        files = c().list(path); message = tr("Caricato: $name", "Uploaded: $name")
+    }
+
+    // ---------- Apri file ----------
+    private fun mimeOf(name: String) =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: ""
+
+    private val textExt = setOf("txt", "log", "md", "json", "xml", "yml", "yaml", "conf", "cfg", "ini", "sh", "py", "js", "csv", "env", "toml", "php", "html", "css", "nfo", "srt")
+
+    /** Foto → visualizzatore interno; testo → visualizzatore interno; video/audio → streaming; altro → scarica e apri con un'altra app. */
+    fun open(f: RemoteFile, forceExternal: Boolean = false) = io {
+        val mime = mimeOf(f.name)
+        val ext = f.name.substringAfterLast('.', "").lowercase()
+        val ctx = getApplication<Application>()
+        when {
+            mime.startsWith("video/") || mime.startsWith("audio/") ->
+                external = ExternalOpen(Uri.parse(stream!!.urlFor(f.path)), mime)
+            !forceExternal && mime.startsWith("image/") -> viewImage = cacheCopy(f)
+            !forceExternal && (mime.startsWith("text/") || ext in textExt) -> {
+                if (f.size > 1_000_000) message = tr("File troppo grande: mostro solo il primo MB", "File too large: showing the first MB only")
+                viewText = f.name to c().readText(f.path)
+            }
+            else -> {
+                val file = cacheCopy(f)
+                external = ExternalOpen(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file), mime.ifBlank { "*/*" })
+            }
+        }
+    }
+
+    private fun cacheCopy(f: RemoteFile): File {
+        val dir = File(getApplication<Application>().cacheDir, "open").apply { mkdirs() }
+        val out = File(dir, f.name)
+        out.outputStream().use { c().download(f.path, it) }
+        return out
+    }
+
+    // ---------- Sposta / Copia ----------
+    fun startPick(f: RemoteFile, copy: Boolean) = io {
+        pick = Pick(f, copy, path, c().list(path).filter { it.isDir })
+    }
+
+    fun pickGo(p: String) = io { pick = pick?.copy(path = p, dirs = c().list(p).filter { it.isDir }) }
+    fun pickUp() { pick?.let { pickGo(it.path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }) } }
+
+    fun pickConfirm() {
+        val p = pick ?: return
+        pick = null
+        io {
+            val out = if (p.copy) c().copy(p.file.path, p.path) else c().move(p.file.path, p.path)
+            message = out.trim().ifBlank { if (p.copy) tr("Copiato", "Copied") else tr("Spostato", "Moved") }
+            files = c().list(path)
+        }
     }
 
     fun run(cmd: String) = io {

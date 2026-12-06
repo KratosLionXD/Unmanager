@@ -1,8 +1,11 @@
 package it.lorenzo.unraidmanager
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,17 +19,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import java.text.DateFormat
 import java.util.Date
 
@@ -35,18 +46,27 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = androidx.compose.ui.graphics.Color(0xFFFF8C2F))) {
+            val dark = when (vm.theme) { "dark" -> true; "light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
+            val primary = Color(0xFFFF8C2F)
+            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = primary) else lightColorScheme(primary = Color(0xFFD96A00))) {
                 Surface(Modifier.fillMaxSize()) { Root(vm) }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Root(vm: MainVM) {
+    val ctx = LocalContext.current
     val snack = remember { SnackbarHostState() }
     LaunchedEffect(vm.message) { vm.message?.let { snack.showSnackbar(it); vm.message = null } }
+    LaunchedEffect(vm.external) {
+        vm.external?.let { e ->
+            val i = Intent(Intent.ACTION_VIEW).setDataAndType(e.uri, e.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            try { ctx.startActivity(i) } catch (_: Exception) { vm.message = tr("Nessuna app può aprire questo file", "No app can open this file") }
+            vm.external = null
+        }
+    }
     Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             if (vm.connected) MainScreen(vm) else ConnectScreen(vm)
@@ -65,45 +85,52 @@ fun ConnectScreen(vm: MainVM) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("Unraid Manager", style = MaterialTheme.typography.headlineMedium)
-        Text("Connessione via SSH: funziona con qualsiasi versione di Unraid. Abilita SSH in Impostazioni → Management Access.", style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(host, { host = it.trim() }, label = { Text("IP o hostname (es. 192.168.1.10)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        Text(
+            tr("Connessione via SSH: funziona con qualsiasi versione di Unraid. Abilita SSH in Impostazioni → Management Access.",
+                "Connects over SSH: works with any Unraid version. Enable SSH in Settings → Management Access."),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedTextField(host, { host = it.trim() }, label = { Text(tr("IP o hostname (es. 192.168.1.10)", "IP or hostname (e.g. 192.168.1.10)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(user, { user = it.trim() }, label = { Text("Utente") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text("Porta") }, singleLine = true,
+            OutlinedTextField(user, { user = it.trim() }, label = { Text(tr("Utente", "User")) }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text(tr("Porta", "Port")) }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(100.dp))
         }
-        OutlinedTextField(pass, { pass = it }, label = { Text("Password (o passphrase della chiave)") }, singleLine = true,
+        OutlinedTextField(pass, { pass = it }, label = { Text(tr("Password (o passphrase della chiave)", "Password (or key passphrase)")) }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(key, { key = it }, label = { Text("Chiave privata PEM (opzionale)") }, minLines = 3, maxLines = 5, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(key, { key = it }, label = { Text(tr("Chiave privata SSH PEM (opzionale)", "SSH private key PEM (optional)")) }, minLines = 3, maxLines = 5, modifier = Modifier.fillMaxWidth())
+        Row(Modifier.clickable { vm.setAutoLogin(!vm.autoLogin) }, verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(vm.autoLogin, { vm.setAutoLogin(it) })
+            Text(tr("Accedi automaticamente all'apertura", "Sign in automatically on launch"))
+        }
         Button(
             onClick = { vm.connect(Server(host, port.toIntOrNull() ?: 22, user.ifBlank { "root" }, pass, key)) },
             enabled = host.isNotBlank() && !vm.connecting, modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (vm.connecting) "Connessione..." else "Connetti") }
+        ) { Text(if (vm.connecting) tr("Connessione...", "Connecting...") else tr("Connetti", "Connect")) }
     }
 }
 
-private enum class Tab(val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Home("Server", Icons.Default.Dns), Docker("Docker", Icons.Default.ViewInAr), Vm("VM", Icons.Default.Computer),
-    Files("File", Icons.Default.Folder), Term("Terminale", Icons.Default.Terminal),
+private enum class Tab(val it: String, val en: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    Home("Server", "Server", Icons.Default.Dns), Docker("Docker", "Docker", Icons.Default.ViewInAr), Vm("VM", "VM", Icons.Default.Computer),
+    Files("File", "Files", Icons.Default.Folder), Term("Terminale", "Terminal", Icons.Default.Terminal);
+    val label get() = tr(it, en)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(vm: MainVM) {
     var tab by remember { mutableStateOf(Tab.Home) }
+    var settings by remember { mutableStateOf(false) }
     LaunchedEffect(tab) {
         when (tab) { Tab.Home -> vm.refreshInfo(); Tab.Docker -> vm.refreshDocker(); Tab.Vm -> vm.refreshVms(); Tab.Files -> vm.refreshFiles(); else -> {} }
     }
+    if (settings) { SettingsScreen(vm) { settings = false }; return }
+    if (tab == Tab.Files && vm.path != "/mnt" && vm.path != "/") BackHandler { vm.up() }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(tab.label) },
-                actions = {
-                    IconButton({ when (tab) { Tab.Home -> vm.refreshInfo(); Tab.Docker -> vm.refreshDocker(); Tab.Vm -> vm.refreshVms(); Tab.Files -> vm.refreshFiles(); else -> {} } }) {
-                        Icon(Icons.Default.Refresh, "Aggiorna")
-                    }
-                    IconButton({ vm.disconnect() }) { Icon(Icons.Default.Logout, "Esci") }
-                },
+                actions = { IconButton({ settings = true }) { Icon(Icons.Default.Settings, tr("Impostazioni", "Settings")) } },
             )
         },
         bottomBar = {
@@ -123,79 +150,134 @@ fun MainScreen(vm: MainVM) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    Scaffold(topBar = {
+        TopAppBar(title = { Text(tr("Impostazioni", "Settings")) }, navigationIcon = {
+            IconButton(onBack) { Icon(Icons.Default.ArrowBack, tr("Indietro", "Back")) }
+        })
+    }) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(tr("Lingua", "Language"), style = MaterialTheme.typography.titleMedium)
+            listOf("it" to "Italiano", "en" to "English").forEach { (code, name) ->
+                Row(Modifier.fillMaxWidth().clickable { vm.setLang(code) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(L.lang == code, { vm.setLang(code) }); Text(name)
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text(tr("Tema", "Theme"), style = MaterialTheme.typography.titleMedium)
+            listOf("system" to tr("Come il sistema", "System default"), "light" to tr("Chiaro", "Light"), "dark" to tr("Scuro", "Dark")).forEach { (code, name) ->
+                Row(Modifier.fillMaxWidth().clickable { vm.setTheme(code) }, verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(vm.theme == code, { vm.setTheme(code) }); Text(name)
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Row(Modifier.fillMaxWidth().clickable { vm.setAutoLogin(!vm.autoLogin) }, verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(vm.autoLogin, { vm.setAutoLogin(it) })
+                Text(tr("Accedi automaticamente all'apertura", "Sign in automatically on launch"))
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text("${vm.saved.user}@${vm.saved.host}", style = MaterialTheme.typography.bodySmall)
+            Button({ vm.logout(); onBack() }, Modifier.fillMaxWidth()) { Text(tr("Esci (dimentica la password)", "Log out (forget password)")) }
+            OutlinedButton({ vm.disconnect(); onBack() }, Modifier.fillMaxWidth()) { Text(tr("Disconnetti", "Disconnect")) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeTab(vm: MainVM) {
     val i = vm.info
     var confirm by remember { mutableStateOf<Boolean?>(null) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (i == null) { item { Text("Caricamento...") }; return@LazyColumn }
-        item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(vm.saved.host, style = MaterialTheme.typography.titleLarge)
-                    Text("Unraid ${i.version}")
-                    Text("Array: ${i.arrayState}")
-                    Text(i.uptime)
-                    Text("Carico: ${i.load}")
-                    Spacer(Modifier.height(8.dp))
-                    Text("RAM ${i.memText}")
-                    LinearProgressIndicator(progress = { i.memPct / 100f }, Modifier.fillMaxWidth())
+    PullToRefreshBox(vm.loading, { vm.refreshInfo() }) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (i == null) { item { Text(tr("Caricamento...", "Loading...")) }; return@LazyColumn }
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(vm.saved.host, style = MaterialTheme.typography.titleLarge)
+                        Text("Unraid ${i.version}")
+                        Text("Array: ${i.arrayState}")
+                        Text(i.uptime)
+                        Text(tr("Carico: ", "Load: ") + i.load)
+                        Spacer(Modifier.height(8.dp))
+                        Text("RAM ${i.memText}")
+                        LinearProgressIndicator(progress = { i.memPct / 100f }, Modifier.fillMaxWidth())
+                    }
                 }
             }
-        }
-        items(i.disks) { d ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("${d.mount}  —  ${d.used} / ${d.size} (${d.pct}%)")
-                    LinearProgressIndicator(progress = { d.pct / 100f }, Modifier.fillMaxWidth().padding(top = 6.dp))
+            items(i.disks) { d ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("${d.mount}  —  ${d.used} / ${d.size} (${d.pct}%)")
+                        LinearProgressIndicator(progress = { d.pct / 100f }, Modifier.fillMaxWidth().padding(top = 6.dp))
+                    }
                 }
             }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton({ confirm = true }) { Text("Riavvia") }
-                OutlinedButton({ confirm = false }) { Text("Spegni") }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton({ confirm = true }) { Text(tr("Riavvia", "Reboot")) }
+                    OutlinedButton({ confirm = false }) { Text(tr("Spegni", "Shut down")) }
+                }
             }
         }
     }
     confirm?.let { reboot ->
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text(if (reboot) "Riavviare il server?" else "Spegnere il server?") },
-            text = { Text("I container e le VM verranno fermati.") },
-            confirmButton = { TextButton({ vm.power(reboot); confirm = null }) { Text("Conferma") } },
-            dismissButton = { TextButton({ confirm = null }) { Text("Annulla") } },
+            title = { Text(if (reboot) tr("Riavviare il server?", "Reboot the server?") else tr("Spegnere il server?", "Shut down the server?")) },
+            text = { Text(tr("I container e le VM verranno fermati.", "Containers and VMs will be stopped.")) },
+            confirmButton = { TextButton({ vm.power(reboot); confirm = null }) { Text(tr("Conferma", "Confirm")) } },
+            dismissButton = { TextButton({ confirm = null }) { Text(tr("Annulla", "Cancel")) } },
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DockerTab(vm: MainVM) {
+    val ctx = LocalContext.current
     var rm by remember { mutableStateOf<Container?>(null) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (vm.containers.isEmpty()) item { Text(if (vm.loading) "Caricamento..." else "Nessun container (o Docker non attivo).") }
-        items(vm.containers, key = { it.id }) { ct ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Circle, null, Modifier.size(12.dp),
-                            tint = when { ct.paused -> androidx.compose.ui.graphics.Color(0xFFFFC107); ct.running -> androidx.compose.ui.graphics.Color(0xFF4CAF50); else -> androidx.compose.ui.graphics.Color.Gray })
-                        Spacer(Modifier.width(8.dp))
-                        Text(ct.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                        if (ct.cpu.isNotEmpty()) Text("${ct.cpu} · ${ct.mem}", fontSize = 12.sp)
-                    }
-                    Text(ct.image, fontSize = 12.sp)
-                    Text(ct.status, fontSize = 12.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                        if (ct.running || ct.paused) {
-                            IconButton({ vm.docker("stop", ct) }) { Icon(Icons.Default.Stop, "Stop") }
-                            IconButton({ vm.docker("restart", ct) }) { Icon(Icons.Default.RestartAlt, "Riavvia") }
-                            IconButton({ vm.docker(if (ct.paused) "unpause" else "pause", ct) }) {
-                                Icon(if (ct.paused) Icons.Default.PlayArrow else Icons.Default.Pause, "Pausa")
+    PullToRefreshBox(vm.loading, { vm.refreshDocker() }) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (vm.containers.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessun container (o Docker non attivo).", "No containers (or Docker is not running).")) }
+            items(vm.containers, key = { it.id }) { ct ->
+                val web = vm.webUrl(ct)
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(44.dp)) {
+                                if (ct.icon.isNotBlank()) AsyncImage(ct.icon, ct.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                else Icon(Icons.Default.ViewInAr, null, Modifier.fillMaxSize().padding(6.dp))
                             }
-                        } else IconButton({ vm.docker("start", ct) }) { Icon(Icons.Default.PlayArrow, "Avvia") }
-                        IconButton({ vm.showLogs(ct) }) { Icon(Icons.Default.Description, "Log") }
-                        IconButton({ rm = ct }) { Icon(Icons.Default.Delete, "Rimuovi") }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Circle, null, Modifier.size(10.dp),
+                                        tint = when { ct.paused -> Color(0xFFFFC107); ct.running -> Color(0xFF4CAF50); else -> Color.Gray })
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(ct.name, style = MaterialTheme.typography.titleMedium)
+                                }
+                                Text(ct.image, fontSize = 12.sp, maxLines = 1)
+                                Text(ct.status + if (ct.cpu.isNotEmpty()) "  ·  ${ct.cpu}  ·  ${ct.mem}" else "", fontSize = 12.sp)
+                            }
+                        }
+                        Row {
+                            if (ct.running || ct.paused) {
+                                IconButton({ vm.docker("stop", ct) }) { Icon(Icons.Default.Stop, "Stop") }
+                                IconButton({ vm.docker("restart", ct) }) { Icon(Icons.Default.RestartAlt, tr("Riavvia", "Restart")) }
+                                IconButton({ vm.docker(if (ct.paused) "unpause" else "pause", ct) }) {
+                                    Icon(if (ct.paused) Icons.Default.PlayArrow else Icons.Default.Pause, "Pausa")
+                                }
+                            } else IconButton({ vm.docker("start", ct) }) { Icon(Icons.Default.PlayArrow, tr("Avvia", "Start")) }
+                            if (web != null && ct.running) IconButton({
+                                try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web))) } catch (_: Exception) { vm.message = web }
+                            }) { Icon(Icons.Default.Language, "WebUI") }
+                            IconButton({ vm.showLogs(ct) }) { Icon(Icons.Default.Description, "Log") }
+                            IconButton({ rm = ct }) { Icon(Icons.Default.Delete, tr("Rimuovi", "Remove")) }
+                        }
                     }
                 }
             }
@@ -204,10 +286,10 @@ fun DockerTab(vm: MainVM) {
     rm?.let { ct ->
         AlertDialog(
             onDismissRequest = { rm = null },
-            title = { Text("Rimuovere ${ct.name}?") },
-            text = { Text("Il container verrà fermato e rimosso (i dati in /mnt non vengono toccati).") },
-            confirmButton = { TextButton({ vm.docker("rm -f", ct); rm = null }) { Text("Rimuovi") } },
-            dismissButton = { TextButton({ rm = null }) { Text("Annulla") } },
+            title = { Text(tr("Rimuovere ${ct.name}?", "Remove ${ct.name}?")) },
+            text = { Text(tr("Il container verrà fermato e rimosso (i dati in /mnt non vengono toccati).", "The container will be stopped and removed (data in /mnt is not touched).")) },
+            confirmButton = { TextButton({ vm.docker("rm -f", ct); rm = null }) { Text(tr("Rimuovi", "Remove")) } },
+            dismissButton = { TextButton({ rm = null }) { Text(tr("Annulla", "Cancel")) } },
         )
     }
     vm.logTitle?.let { t ->
@@ -219,24 +301,27 @@ fun DockerTab(vm: MainVM) {
                     Text(vm.logText, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
                 }
             },
-            confirmButton = { TextButton({ vm.closeLogs() }) { Text("Chiudi") } },
+            confirmButton = { TextButton({ vm.closeLogs() }) { Text(tr("Chiudi", "Close")) } },
         )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VmTab(vm: MainVM) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (vm.vms.isEmpty()) item { Text(if (vm.loading) "Caricamento..." else "Nessuna VM (o il servizio VM è disattivato).") }
-        items(vm.vms, key = { it.name }) { v ->
-            val on = v.state.startsWith("running")
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text(v.name, style = MaterialTheme.typography.titleMedium); Text(v.state, fontSize = 12.sp) }
-                    if (on) {
-                        IconButton({ vm.vm("shutdown", v) }) { Icon(Icons.Default.PowerSettingsNew, "Arresta") }
-                        IconButton({ vm.vm("destroy", v) }) { Icon(Icons.Default.Stop, "Forza spegnimento") }
-                    } else IconButton({ vm.vm("start", v) }) { Icon(Icons.Default.PlayArrow, "Avvia") }
+    PullToRefreshBox(vm.loading, { vm.refreshVms() }) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (vm.vms.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessuna VM (o il servizio VM è disattivato).", "No VMs (or the VM service is disabled).")) }
+            items(vm.vms, key = { it.name }) { v ->
+                val on = v.state.startsWith("running")
+                Card(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) { Text(v.name, style = MaterialTheme.typography.titleMedium); Text(v.state, fontSize = 12.sp) }
+                        if (on) {
+                            IconButton({ vm.vm("shutdown", v) }) { Icon(Icons.Default.PowerSettingsNew, tr("Arresta", "Shut down")) }
+                            IconButton({ vm.vm("destroy", v) }) { Icon(Icons.Default.Stop, tr("Forza spegnimento", "Force off")) }
+                        } else IconButton({ vm.vm("start", v) }) { Icon(Icons.Default.PlayArrow, tr("Avvia", "Start")) }
+                    }
                 }
             }
         }
@@ -264,24 +349,26 @@ fun FilesTab(vm: MainVM) {
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ vm.up() }, enabled = vm.path != "/") { Icon(Icons.Default.ArrowUpward, "Su") }
+            IconButton({ vm.up() }, enabled = vm.path != "/") { Icon(Icons.Default.ArrowUpward, tr("Su", "Up")) }
             Text(vm.path, Modifier.weight(1f).horizontalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 1)
-            IconButton({ ask = "mkdir" }) { Icon(Icons.Default.CreateNewFolder, "Nuova cartella") }
-            IconButton({ pickLauncher.launch(arrayOf("*/*")) }) { Icon(Icons.Default.Upload, "Carica") }
+            IconButton({ ask = "mkdir" }) { Icon(Icons.Default.CreateNewFolder, tr("Nuova cartella", "New folder")) }
+            IconButton({ pickLauncher.launch(arrayOf("*/*")) }) { Icon(Icons.Default.Upload, tr("Carica", "Upload")) }
         }
         HorizontalDivider()
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(vm.files, key = { it.path }) { f ->
-                ListItem(
-                    headlineContent = { Text(f.name, maxLines = 1) },
-                    supportingContent = {
-                        Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(f.mtime)) +
-                            if (f.isDir) "" else "  ·  " + Formatter.formatShortFileSize(ctx, f.size))
-                    },
-                    leadingContent = { Icon(if (f.isDir) Icons.Default.Folder else Icons.Default.InsertDriveFile, null) },
-                    trailingContent = { IconButton({ sel = f }) { Icon(Icons.Default.MoreVert, "Azioni") } },
-                    modifier = Modifier.clickable { if (f.isDir) vm.refreshFiles(f.path) else sel = f },
-                )
+        PullToRefreshBox(vm.loading, { vm.refreshFiles() }, Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(vm.files, key = { it.path }) { f ->
+                    ListItem(
+                        headlineContent = { Text(f.name, maxLines = 1) },
+                        supportingContent = {
+                            Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(f.mtime)) +
+                                if (f.isDir) "" else "  ·  " + Formatter.formatShortFileSize(ctx, f.size))
+                        },
+                        leadingContent = { Icon(if (f.isDir) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
+                        trailingContent = { IconButton({ sel = f }) { Icon(Icons.Default.MoreVert, tr("Azioni", "Actions")) } },
+                        modifier = Modifier.clickable { if (f.isDir) vm.refreshFiles(f.path) else vm.open(f) },
+                    )
+                }
             }
         }
     }
@@ -291,19 +378,25 @@ fun FilesTab(vm: MainVM) {
             title = { Text(f.name) },
             text = {
                 Column {
-                    if (!f.isDir) TextButton({ pendingDownload = f; saveLauncher.launch(f.name); sel = null }) { Text("Scarica") }
-                    TextButton({ ask = "rename" }) { Text("Rinomina") }
-                    TextButton({ del = f; sel = null }) { Text("Elimina") }
+                    if (!f.isDir) {
+                        TextButton({ vm.open(f); sel = null }) { Text(tr("Apri", "Open")) }
+                        TextButton({ vm.open(f, forceExternal = true); sel = null }) { Text(tr("Apri con un'altra app", "Open with another app")) }
+                        TextButton({ pendingDownload = f; saveLauncher.launch(f.name); sel = null }) { Text(tr("Scarica", "Download")) }
+                    }
+                    TextButton({ vm.startPick(f, copy = false); sel = null }) { Text(tr("Sposta in...", "Move to...")) }
+                    TextButton({ vm.startPick(f, copy = true); sel = null }) { Text(tr("Copia in...", "Copy to...")) }
+                    TextButton({ ask = "rename" }) { Text(tr("Rinomina", "Rename")) }
+                    TextButton({ del = f; sel = null }) { Text(tr("Elimina", "Delete")) }
                 }
             },
-            confirmButton = { TextButton({ sel = null }) { Text("Chiudi") } },
+            confirmButton = { TextButton({ sel = null }) { Text(tr("Chiudi", "Close")) } },
         )
     }
     ask?.let { kind ->
         var text by remember { mutableStateOf(if (kind == "rename") sel?.name ?: "" else "") }
         AlertDialog(
             onDismissRequest = { ask = null },
-            title = { Text(if (kind == "mkdir") "Nuova cartella" else "Rinomina") },
+            title = { Text(if (kind == "mkdir") tr("Nuova cartella", "New folder") else tr("Rinomina", "Rename")) },
             text = { OutlinedTextField(text, { text = it }, singleLine = true) },
             confirmButton = {
                 TextButton({
@@ -311,18 +404,73 @@ fun FilesTab(vm: MainVM) {
                     ask = null; sel = null
                 }, enabled = text.isNotBlank() && '/' !in text) { Text("OK") }
             },
-            dismissButton = { TextButton({ ask = null }) { Text("Annulla") } },
+            dismissButton = { TextButton({ ask = null }) { Text(tr("Annulla", "Cancel")) } },
         )
     }
     del?.let { f ->
         AlertDialog(
             onDismissRequest = { del = null },
-            title = { Text("Eliminare ${f.name}?") },
-            text = { Text("Eliminazione definitiva${if (f.isDir) " di cartella e contenuto" else ""}: non si può annullare.") },
-            confirmButton = { TextButton({ vm.delete(f); del = null }) { Text("Elimina") } },
-            dismissButton = { TextButton({ del = null }) { Text("Annulla") } },
+            title = { Text(tr("Eliminare ${f.name}?", "Delete ${f.name}?")) },
+            text = { Text(tr("Eliminazione definitiva${if (f.isDir) " di cartella e contenuto" else ""}: non si può annullare.", "Permanent deletion${if (f.isDir) " of the folder and its contents" else ""}: this cannot be undone.")) },
+            confirmButton = { TextButton({ vm.delete(f); del = null }) { Text(tr("Elimina", "Delete")) } },
+            dismissButton = { TextButton({ del = null }) { Text(tr("Annulla", "Cancel")) } },
         )
     }
+    vm.pick?.let { p -> FolderPicker(vm, p) }
+    vm.viewImage?.let { img ->
+        Dialog({ vm.viewImage = null }, DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize(), color = Color.Black) {
+                Box {
+                    AsyncImage(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    IconButton({ vm.viewImage = null }, Modifier.align(Alignment.TopEnd).padding(8.dp)) { Icon(Icons.Default.Close, tr("Chiudi", "Close"), tint = Color.White) }
+                }
+            }
+        }
+    }
+    vm.viewText?.let { (name, text) ->
+        Dialog({ vm.viewText = null }, DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize()) {
+                Column {
+                    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        IconButton({ vm.viewText = null }) { Icon(Icons.Default.Close, tr("Chiudi", "Close")) }
+                    }
+                    HorizontalDivider()
+                    Box(Modifier.weight(1f).verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(8.dp)) {
+                        Text(text, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FolderPicker(vm: MainVM, p: Pick) {
+    AlertDialog(
+        onDismissRequest = { vm.pick = null },
+        title = { Text(if (p.copy) tr("Copia '${p.file.name}' in:", "Copy '${p.file.name}' to:") else tr("Sposta '${p.file.name}' in:", "Move '${p.file.name}' to:")) },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ vm.pickUp() }, enabled = p.path != "/") { Icon(Icons.Default.ArrowUpward, tr("Su", "Up")) }
+                    Text(p.path, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.horizontalScroll(rememberScrollState()), maxLines = 1)
+                }
+                LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                    if (p.dirs.isEmpty()) item { Text(tr("Nessuna sottocartella", "No subfolders"), fontSize = 12.sp) }
+                    items(p.dirs, key = { it.path }) { d ->
+                        ListItem(
+                            headlineContent = { Text(d.name, maxLines = 1) },
+                            leadingContent = { Icon(Icons.Default.Folder, null) },
+                            modifier = Modifier.clickable { vm.pickGo(d.path) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ vm.pickConfirm() }) { Text(if (p.copy) tr("Copia qui", "Copy here") else tr("Sposta qui", "Move here")) } },
+        dismissButton = { TextButton({ vm.pick = null }) { Text(tr("Annulla", "Cancel")) } },
+    )
 }
 
 @Composable
@@ -335,8 +483,8 @@ fun TermTab(vm: MainVM) {
             vm.term.forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(cmd, { cmd = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text("comando") })
-            IconButton({ if (cmd.isNotBlank()) { vm.run(cmd); cmd = "" } }) { Icon(Icons.Default.Send, "Esegui") }
+            OutlinedTextField(cmd, { cmd = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text(tr("comando", "command")) })
+            IconButton({ if (cmd.isNotBlank()) { vm.run(cmd); cmd = "" } }) { Icon(Icons.AutoMirrored.Filled.Send, tr("Esegui", "Run")) }
         }
     }
 }
