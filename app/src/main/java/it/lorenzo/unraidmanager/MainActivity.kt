@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -30,6 +31,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -193,6 +199,12 @@ fun LiveIcon(tab: Tab, active: Boolean) {
     val t = remember { Animatable(0f) }
     LaunchedEffect(active) { if (active) { t.snapTo(0f); t.animateTo(1f, tween(900, easing = LinearEasing)) } else t.snapTo(0f) }
     val grow by animateFloatAsState(if (active) 1.28f else 1f, spring(dampingRatio = 0.45f, stiffness = 400f), label = "grow")
+    if (tab == Tab.Files) {
+        // la cartella si apre mostrando i fogli quando la scheda viene scelta, e si richiude quando la si lascia
+        val open by animateFloatAsState(if (active) 1f else 0f, tween(if (active) 500 else 350, easing = EaseOutCubic), label = "folder")
+        FolderIcon(open, LocalContentColor.current, Modifier.graphicsLayer { scaleX = grow; scaleY = grow })
+        return
+    }
     Icon(
         tab.icon, tab.label,
         Modifier.graphicsLayer {
@@ -202,11 +214,40 @@ fun LiveIcon(tab: Tab, active: Boolean) {
                 Tab.Home -> translationY = -4.dp.toPx() * kotlin.math.sin(v * Math.PI.toFloat() * 2) * fade // il server "pulsa"
                 Tab.Docker -> if (v < .5f) translationY = -7.dp.toPx() * kotlin.math.sin(minOf(v * 2, 1f) * Math.PI.toFloat()) // il container fa un saltello
                 Tab.Vm -> rotationZ = 14f * fade * kotlin.math.sin(v * Math.PI.toFloat() * 5) // lo schermo si inclina
-                Tab.Files -> { transformOrigin = TransformOrigin(.5f, 0f); rotationZ = 18f * fade * kotlin.math.sin(v * Math.PI.toFloat() * 4) } // la cartella oscilla
+                Tab.Files -> {} // disegnata a parte (FolderIcon)
                 Tab.Term -> alpha = if (v < .8f && kotlin.math.sin(v * Math.PI.toFloat() * 6) < 0) .35f else 1f // il cursore lampeggia
             }
         },
     )
+}
+
+/** Cartella disegnata: open=0 chiusa, open=1 aperta (il fronte si abbassa e due fogli salgono). */
+@Composable
+fun FolderIcon(open: Float, color: Color, modifier: Modifier = Modifier) {
+    val paper = MaterialTheme.colorScheme.surface
+    Canvas(modifier.size(24.dp)) {
+        val u = size.width / 24f
+        fun r(v: Float) = CornerRadius(v * u)
+        // retro e linguetta
+        drawRoundRect(color.copy(alpha = .55f), Offset(3 * u, 5 * u), Size(7 * u, 5 * u), r(1.5f))
+        drawRoundRect(color.copy(alpha = .55f), Offset(3 * u, 7 * u), Size(18 * u, 13 * u), r(2f))
+        // fogli: salgono e si aprono a ventaglio, restano nascosti dal fronte quando è chiusa
+        val a = (open * 3f).coerceAtMost(1f)
+        withTransform({ rotate(-7f * open, Offset(11.5f * u, 19 * u)) }) {
+            val o = Offset(6 * u, (10 - 8 * open) * u)
+            drawRoundRect(paper.copy(alpha = a), o, Size(11 * u, 10 * u), r(1f))
+            drawRoundRect(color.copy(alpha = a), o, Size(11 * u, 10 * u), r(1f), style = Stroke(1.2f * u))
+        }
+        withTransform({ rotate(6f * open, Offset(13.5f * u, 19 * u)) }) {
+            val o = Offset(8 * u, (10 - 5 * open) * u)
+            drawRoundRect(paper.copy(alpha = a), o, Size(11 * u, 10 * u), r(1f))
+            drawRoundRect(color.copy(alpha = a), o, Size(11 * u, 10 * u), r(1f), style = Stroke(1.2f * u))
+        }
+        // fronte: si abbassa aprendosi
+        withTransform({ scale(1f, 1f - .4f * open, Offset(12 * u, 20 * u)) }) {
+            drawRoundRect(color, Offset(3 * u, 10 * u), Size(18 * u, 10 * u), r(2f))
+        }
+    }
 }
 
 /** Barra di avanzamento che si riempie fino al valore quando compare e segue i cambi. */
