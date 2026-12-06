@@ -208,7 +208,7 @@ fun HomeTab(vm: MainVM) {
                     }
                 }
             }
-            if (i.disks.isEmpty()) item { Text(tr("Nessun disco Unassigned Devices montato.", "No Unassigned Devices disk mounted."), fontSize = 12.sp) }
+            if (i.disks.none { it.mount.startsWith("/mnt/disks/") }) item { Text(tr("Nessun disco Unassigned Devices montato.", "No Unassigned Devices disk mounted."), fontSize = 12.sp) }
             items(i.disks) { d ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
