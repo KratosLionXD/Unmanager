@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -28,6 +30,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -110,7 +114,7 @@ fun ConnectScreen(vm: MainVM) {
     }
 }
 
-private enum class Tab(val it: String, val en: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
+enum class Tab(val it: String, val en: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     Home("Server", "Server", Icons.Default.Dns), Docker("Docker", "Docker", Icons.Default.ViewInAr), Vm("VM", "VM", Icons.Default.Computer),
     Files("File", "Files", Icons.Default.Folder), Term("Terminale", "Terminal", Icons.Default.Terminal);
     val label get() = tr(it, en)
@@ -122,32 +126,96 @@ fun MainScreen(vm: MainVM) {
     var tab by remember { mutableStateOf(Tab.Home) }
     var settings by remember { mutableStateOf(false) }
     LaunchedEffect(tab) {
-        when (tab) { Tab.Home -> vm.refreshInfo(); Tab.Docker -> vm.refreshDocker(); Tab.Vm -> vm.refreshVms(); Tab.Files -> vm.refreshFiles(); else -> {} }
+        when (tab) {
+            Tab.Home -> vm.refreshInfo(); Tab.Docker -> vm.refreshDocker(); Tab.Vm -> vm.refreshVms()
+            Tab.Files -> vm.refreshFiles(vm.wantPath ?: vm.path); else -> {}
+        }
     }
-    if (settings) { SettingsScreen(vm) { settings = false }; return }
-    if (tab == Tab.Files && vm.path != "/mnt" && vm.path != "/") BackHandler { vm.up() }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(tab.label) },
-                actions = { IconButton({ settings = true }) { Icon(Icons.Default.Settings, tr("Impostazioni", "Settings")) } },
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach {
-                    NavigationBarItem(tab == it, { tab = it }, { Icon(it.icon, it.label) }, label = { Text(it.label, fontSize = 10.sp, maxLines = 1) })
-                }
+    // Impostazioni: la pagina entra da destra (come un livello in più) ed esce tornando a destra
+    AnimatedContent(
+        targetState = settings,
+        transitionSpec = {
+            val spec = if (targetState) {
+                (slideInHorizontally(tween(350, easing = EaseOutCubic)) { it } + fadeIn(tween(250))) togetherWith
+                    (slideOutHorizontally(tween(350, easing = EaseOutCubic)) { -it / 4 } + fadeOut(tween(250)))
+            } else {
+                (slideInHorizontally(tween(350, easing = EaseOutCubic)) { -it / 4 } + fadeIn(tween(250))) togetherWith
+                    (slideOutHorizontally(tween(350, easing = EaseOutCubic)) { it } + fadeOut(tween(250)))
             }
+            spec.targetContentZIndex = if (targetState) 1f else 0f
+            spec
         },
-    ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
-            when (tab) {
-                Tab.Home -> HomeTab(vm); Tab.Docker -> DockerTab(vm); Tab.Vm -> VmTab(vm)
-                Tab.Files -> FilesTab(vm); Tab.Term -> TermTab(vm)
+        label = "settings",
+    ) { showSettings ->
+        if (showSettings) SettingsScreen(vm) { settings = false }
+        else {
+            if (tab == Tab.Files && vm.path != "/mnt" && vm.path != "/") BackHandler { vm.up() }
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text(tab.label) },
+                        actions = { IconButton({ settings = true }) { Icon(Icons.Default.Settings, tr("Impostazioni", "Settings")) } },
+                    )
+                },
+                bottomBar = {
+                    NavigationBar {
+                        Tab.entries.forEach {
+                            NavigationBarItem(tab == it, { tab = it }, { LiveIcon(it, tab == it) }, label = { Text(it.label, fontSize = 10.sp, maxLines = 1) })
+                        }
+                    }
+                },
+            ) { pad ->
+                // cambio scheda: la nuova entra scorrendo dal lato verso cui ci si sposta, la vecchia esce sfumando
+                AnimatedContent(
+                    targetState = tab,
+                    modifier = Modifier.padding(pad).fillMaxSize(),
+                    transitionSpec = {
+                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        (slideInHorizontally(tween(300, easing = EaseOutCubic)) { (it * 0.12f * dir).toInt() } + fadeIn(tween(300, easing = EaseOutCubic))) togetherWith
+                            (slideOutHorizontally(tween(300, easing = EaseInCubic)) { (-it * 0.12f * dir).toInt() } + fadeOut(tween(300, easing = EaseInCubic)))
+                    },
+                    label = "tabs",
+                ) { t ->
+                    when (t) {
+                        Tab.Home -> HomeTab(vm) { mount -> vm.wantPath = mount; tab = Tab.Files }
+                        Tab.Docker -> DockerTab(vm); Tab.Vm -> VmTab(vm)
+                        Tab.Files -> FilesTab(vm); Tab.Term -> TermTab(vm)
+                    }
+                }
             }
         }
     }
+}
+
+/** Icona della barra: quando la scheda viene scelta ingrandisce con un piccolo rimbalzo e fa un gesto suo, che poi si spegne. */
+@Composable
+fun LiveIcon(tab: Tab, active: Boolean) {
+    val t = remember { Animatable(0f) }
+    LaunchedEffect(active) { if (active) { t.snapTo(0f); t.animateTo(1f, tween(900, easing = LinearEasing)) } else t.snapTo(0f) }
+    val grow by animateFloatAsState(if (active) 1.28f else 1f, spring(dampingRatio = 0.45f, stiffness = 400f), label = "grow")
+    Icon(
+        tab.icon, tab.label,
+        Modifier.graphicsLayer {
+            val v = t.value; val fade = 1f - v
+            scaleX = grow; scaleY = grow
+            when (tab) {
+                Tab.Home -> translationY = -4.dp.toPx() * kotlin.math.sin(v * Math.PI.toFloat() * 2) * fade // il server "pulsa"
+                Tab.Docker -> if (v < .5f) translationY = -7.dp.toPx() * kotlin.math.sin(minOf(v * 2, 1f) * Math.PI.toFloat()) // il container fa un saltello
+                Tab.Vm -> rotationZ = 14f * fade * kotlin.math.sin(v * Math.PI.toFloat() * 5) // lo schermo si inclina
+                Tab.Files -> { transformOrigin = TransformOrigin(.5f, 0f); rotationZ = 18f * fade * kotlin.math.sin(v * Math.PI.toFloat() * 4) } // la cartella oscilla
+                Tab.Term -> alpha = if (v < .8f && kotlin.math.sin(v * Math.PI.toFloat() * 6) < 0) .35f else 1f // il cursore lampeggia
+            }
+        },
+    )
+}
+
+/** Barra di avanzamento che si riempie fino al valore quando compare e segue i cambi. */
+@Composable
+fun AnimBar(value: Float, modifier: Modifier = Modifier) {
+    var go by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { go = true }
+    val p by animateFloatAsState(if (go) value else 0f, tween(700, easing = EaseOutCubic), label = "bar")
+    LinearProgressIndicator(progress = { p }, modifier)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -188,7 +256,7 @@ fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeTab(vm: MainVM) {
+fun HomeTab(vm: MainVM, onOpenDisk: (String) -> Unit) {
     val i = vm.info
     var confirm by remember { mutableStateOf<Boolean?>(null) }
     PullToRefreshBox(vm.loading, { vm.refreshInfo() }) {
@@ -204,16 +272,19 @@ fun HomeTab(vm: MainVM) {
                         Text(tr("Carico: ", "Load: ") + i.load)
                         Spacer(Modifier.height(8.dp))
                         Text("RAM ${i.memText}")
-                        LinearProgressIndicator(progress = { i.memPct / 100f }, Modifier.fillMaxWidth())
+                        AnimBar(i.memPct / 100f, Modifier.fillMaxWidth())
                     }
                 }
             }
             if (i.disks.none { it.mount.startsWith("/mnt/disks/") }) item { Text(tr("Nessun disco Unassigned Devices montato.", "No Unassigned Devices disk mounted."), fontSize = 12.sp) }
-            items(i.disks) { d ->
-                Card(Modifier.fillMaxWidth()) {
+            items(i.disks, key = { it.mount }) { d ->
+                Card({ onOpenDisk(d.mount) }, Modifier.fillMaxWidth().animateItem()) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("${d.mount}  —  ${d.used} / ${d.size} (${d.pct}%)")
-                        LinearProgressIndicator(progress = { d.pct / 100f }, Modifier.fillMaxWidth().padding(top = 6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${d.mount}  —  ${d.used} / ${d.size} (${d.pct}%)", Modifier.weight(1f))
+                            Icon(Icons.Default.ChevronRight, tr("Apri", "Open"))
+                        }
+                        AnimBar(d.pct / 100f, Modifier.fillMaxWidth().padding(top = 6.dp))
                     }
                 }
             }
@@ -246,7 +317,7 @@ fun DockerTab(vm: MainVM) {
             if (vm.containers.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessun container (o Docker non attivo).", "No containers (or Docker is not running).")) }
             items(vm.containers, key = { it.id }) { ct ->
                 val web = vm.webUrl(ct)
-                Card(Modifier.fillMaxWidth()) {
+                Card(Modifier.fillMaxWidth().animateItem()) {
                     Column(Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(44.dp)) {
@@ -256,8 +327,9 @@ fun DockerTab(vm: MainVM) {
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.Circle, null, Modifier.size(10.dp),
-                                        tint = when { ct.paused -> Color(0xFFFFC107); ct.running -> Color(0xFF4CAF50); else -> Color.Gray })
+                                    val dot by animateColorAsState(
+                                        when { ct.paused -> Color(0xFFFFC107); ct.running -> Color(0xFF4CAF50); else -> Color.Gray }, tween(400), label = "dot")
+                                    Icon(Icons.Default.Circle, null, Modifier.size(10.dp), tint = dot)
                                     Spacer(Modifier.width(6.dp))
                                     Text(ct.name, style = MaterialTheme.typography.titleMedium)
                                 }
@@ -357,18 +429,31 @@ fun FilesTab(vm: MainVM) {
         }
         HorizontalDivider()
         PullToRefreshBox(vm.loading, { vm.refreshFiles() }, Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(vm.files, key = { it.path }) { f ->
-                    ListItem(
-                        headlineContent = { Text(f.name, maxLines = 1) },
-                        supportingContent = {
-                            Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(f.mtime)) +
-                                if (f.isDir) "" else "  ·  " + Formatter.formatShortFileSize(ctx, f.size))
-                        },
-                        leadingContent = { Icon(if (f.isDir) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
-                        trailingContent = { IconButton({ sel = f }) { Icon(Icons.Default.MoreVert, tr("Azioni", "Actions")) } },
-                        modifier = Modifier.clickable { if (f.isDir) vm.refreshFiles(f.path) else vm.open(f) },
-                    )
+            // entrando in una cartella la lista scorre da destra, risalendo da sinistra; a parità di cartella (aggiornamento) non si muove
+            AnimatedContent(
+                targetState = vm.listing,
+                contentKey = { it.path },
+                transitionSpec = {
+                    val deeper = targetState.path.length >= initialState.path.length
+                    val d = if (deeper) 1 else -1
+                    (slideInHorizontally(tween(280, easing = EaseOutCubic)) { it * d / 3 } + fadeIn(tween(280))) togetherWith
+                        (slideOutHorizontally(tween(280, easing = EaseInCubic)) { -it * d / 3 } + fadeOut(tween(200)))
+                },
+                label = "dir",
+            ) { l ->
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(l.files, key = { it.path }) { f ->
+                        ListItem(
+                            headlineContent = { Text(f.name, maxLines = 1) },
+                            supportingContent = {
+                                Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(f.mtime)) +
+                                    if (f.isDir) "" else "  ·  " + Formatter.formatShortFileSize(ctx, f.size))
+                            },
+                            leadingContent = { Icon(if (f.isDir) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null) },
+                            trailingContent = { IconButton({ sel = f }) { Icon(Icons.Default.MoreVert, tr("Azioni", "Actions")) } },
+                            modifier = Modifier.animateItem().clickable { if (f.isDir) vm.refreshFiles(f.path) else vm.open(f) },
+                        )
+                    }
                 }
             }
         }

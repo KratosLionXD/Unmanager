@@ -21,6 +21,7 @@ import java.io.File
 object L { var lang by mutableStateOf("it") }
 fun tr(it: String, en: String) = if (L.lang == "en") en else it
 
+data class Listing(val path: String, val files: List<RemoteFile>)
 data class Pick(val file: RemoteFile, val copy: Boolean, val path: String, val dirs: List<RemoteFile>)
 data class ExternalOpen(val uri: Uri, val mime: String)
 
@@ -40,8 +41,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     var info by mutableStateOf<SysInfo?>(null)
     var containers by mutableStateOf<List<Container>>(emptyList())
     var vms by mutableStateOf<List<Vm>>(emptyList())
-    var path by mutableStateOf("/mnt")
-    var files by mutableStateOf<List<RemoteFile>>(emptyList())
+    var listing by mutableStateOf(Listing("/mnt", emptyList()))
+    val path get() = listing.path
+    val files get() = listing.files
+    var wantPath by mutableStateOf<String?>(null) // cartella da aprire passando alla scheda File (tocco su un disco)
     var logTitle by mutableStateOf<String?>(null)
     var logText by mutableStateOf("")
     val term = mutableStateListOf<String>()
@@ -109,7 +112,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun disconnect() {
         stream?.stop(); stream = null
         client?.close(); client = null; connected = false
-        info = null; containers = emptyList(); vms = emptyList(); files = emptyList(); term.clear()
+        info = null; containers = emptyList(); vms = emptyList(); listing = Listing("/mnt", emptyList()); term.clear()
     }
 
     /** Esci e dimentica password e chiave salvate. */
@@ -165,17 +168,18 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun power(reboot: Boolean) = io { c().power(reboot); message = if (reboot) tr("Riavvio inviato", "Reboot sent") else tr("Spegnimento inviato", "Shutdown sent") }
 
     fun refreshFiles(p: String = path) = io {
-        files = c().list(p); path = p
+        wantPath = null
+        listing = Listing(p, c().list(p))
     }
 
     fun up() { if (path != "/") refreshFiles(path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }) }
 
-    fun mkdir(name: String) = io { c().mkdir(path.trimEnd('/') + "/" + name); files = c().list(path) }
+    fun mkdir(name: String) = io { c().mkdir(path.trimEnd('/') + "/" + name); listing = listing.copy(files = c().list(path)) }
     fun rename(f: RemoteFile, name: String) = io {
-        c().rename(f.path, f.path.substringBeforeLast('/') + "/" + name); files = c().list(path)
+        c().rename(f.path, f.path.substringBeforeLast('/') + "/" + name); listing = listing.copy(files = c().list(path))
     }
     fun delete(f: RemoteFile) = io {
-        val out = c().delete(f.path); if (out.isNotBlank()) message = out.trim(); files = c().list(path)
+        val out = c().delete(f.path); if (out.isNotBlank()) message = out.trim(); listing = listing.copy(files = c().list(path))
     }
 
     fun download(f: RemoteFile, uri: Uri) = io {
@@ -187,7 +191,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun upload(uri: Uri, name: String) = io {
         val ctx = getApplication<Application>()
         ctx.contentResolver.openInputStream(uri)!!.use { c().upload(it, path.trimEnd('/') + "/" + name) }
-        files = c().list(path); message = tr("Caricato: $name", "Uploaded: $name")
+        listing = listing.copy(files = c().list(path)); message = tr("Caricato: $name", "Uploaded: $name")
     }
 
     // ---------- Apri file ----------
@@ -237,7 +241,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         io {
             val out = if (p.copy) c().copy(p.file.path, p.path) else c().move(p.file.path, p.path)
             message = out.trim().ifBlank { if (p.copy) tr("Copiato", "Copied") else tr("Spostato", "Moved") }
-            files = c().list(path)
+            listing = listing.copy(files = c().list(path))
         }
     }
 
