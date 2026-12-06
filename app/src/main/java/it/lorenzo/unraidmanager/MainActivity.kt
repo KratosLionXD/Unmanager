@@ -44,7 +44,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,15 +105,28 @@ fun ConnectScreen(vm: MainVM) {
                 "Connects over SSH: works with any Unraid version. Enable SSH in Settings → Management Access."),
             style = MaterialTheme.typography.bodySmall,
         )
-        OutlinedTextField(host, { host = it.trim() }, label = { Text(tr("IP o hostname (es. 192.168.1.10)", "IP or hostname (e.g. 192.168.1.10)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        // niente correzione automatica né suggerimenti: altrimenti il punto diventa uno spazio e la tastiera memorizza la password
+        val plain = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri)
+        var showPass by remember { mutableStateOf(false) }
+        OutlinedTextField(host, { host = it.trim() }, label = { Text(tr("IP o hostname (es. 192.168.1.10)", "IP or hostname (e.g. 192.168.1.10)")) }, singleLine = true,
+            keyboardOptions = plain, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedTextField(user, { user = it.trim() }, label = { Text(tr("Utente", "User")) }, singleLine = true, modifier = Modifier.weight(1f))
+            OutlinedTextField(user, { user = it.trim() }, label = { Text(tr("Utente", "User")) }, singleLine = true,
+                keyboardOptions = plain.copy(keyboardType = KeyboardType.Ascii), modifier = Modifier.weight(1f))
             OutlinedTextField(port, { port = it.filter(Char::isDigit) }, label = { Text(tr("Porta", "Port")) }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(100.dp))
         }
         OutlinedTextField(pass, { pass = it }, label = { Text(tr("Password (o passphrase della chiave)", "Password (or key passphrase)")) }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(key, { key = it }, label = { Text(tr("Chiave privata SSH PEM (opzionale)", "SSH private key PEM (optional)")) }, minLines = 3, maxLines = 5, modifier = Modifier.fillMaxWidth())
+            visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = plain.copy(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                IconButton({ showPass = !showPass }) {
+                    Icon(if (showPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, tr("Mostra/nascondi password", "Show/hide password"))
+                }
+            },
+            modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(key, { key = it }, label = { Text(tr("Chiave privata SSH PEM (opzionale)", "SSH private key PEM (optional)")) }, minLines = 3, maxLines = 5,
+            keyboardOptions = plain.copy(keyboardType = KeyboardType.Ascii), modifier = Modifier.fillMaxWidth())
         Row(Modifier.clickable { vm.changeAutoLogin(!vm.autoLogin) }, verticalAlignment = Alignment.CenterVertically) {
             Checkbox(vm.autoLogin, { vm.changeAutoLogin(it) })
             Text(tr("Accedi automaticamente all'apertura", "Sign in automatically on launch"))
@@ -637,7 +652,7 @@ fun TermTab(vm: MainVM) {
             vm.term.forEach { Text(it, fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(cmd, { cmd = it }, Modifier.weight(1f), singleLine = true, placeholder = { Text(tr("comando", "command")) })
+            OutlinedTextField(cmd, { cmd = it }, Modifier.weight(1f), singleLine = true, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii), placeholder = { Text(tr("comando", "command")) })
             IconButton({ if (cmd.isNotBlank()) { vm.run(cmd); cmd = "" } }) { Icon(Icons.AutoMirrored.Filled.Send, tr("Esegui", "Run")) }
         }
     }
