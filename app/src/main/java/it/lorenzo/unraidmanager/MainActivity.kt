@@ -3,6 +3,10 @@ package it.lorenzo.unraidmanager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalView
 import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -60,12 +64,15 @@ class MainActivity : ComponentActivity() {
     private val vm: MainVM by viewModels()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // a tutto schermo su ogni versione di Android, così l'aspetto è identico a quello di Android 15
+        enableEdgeToEdge(navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
         setContent {
             val dark = when (vm.theme) { "dark" -> true; "light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
-            val primary = Color(0xFFFF8C2F)
-            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = primary) else lightColorScheme(primary = Color(0xFFD96A00))) {
-                Surface(Modifier.fillMaxSize()) { Root(vm) }
-            }
+            // intestazione nera da connesso: icone di stato chiare
+            val view = LocalView.current
+            val darkIcons = !dark && !vm.connected // letto qui, così un cambio di stato aggiorna le icone
+            SideEffect { WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = darkIcons }
+            UnraidTheme(dark) { Surface(Modifier.fillMaxSize()) { Root(vm) } }
         }
     }
 }
@@ -82,10 +89,11 @@ fun Root(vm: MainVM) {
             vm.external = null
         }
     }
-    Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
+    // Nessun margine di sistema qui: lo applicano già le barre delle schermate interne (altrimenti si somma due volte)
+    Scaffold(snackbarHost = { SnackbarHost(snack, Modifier.navigationBarsPadding()) }, contentWindowInsets = WindowInsets(0, 0, 0, 0)) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             if (vm.connected) MainScreen(vm) else ConnectScreen(vm)
-            if (vm.loading || vm.connecting) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
+            if (vm.loading || vm.connecting) LinearProgressIndicator(Modifier.fillMaxWidth().statusBarsPadding().align(Alignment.TopCenter))
         }
     }
 }
@@ -97,7 +105,7 @@ fun ConnectScreen(vm: MainVM) {
     var user by remember { mutableStateOf(vm.saved.user) }
     var pass by remember { mutableStateOf(vm.saved.password) }
     var key by remember { mutableStateOf(vm.saved.key) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Spacer(Modifier.height(24.dp))
         Text("Unmanager", style = MaterialTheme.typography.headlineMedium)
         Text(
@@ -131,10 +139,10 @@ fun ConnectScreen(vm: MainVM) {
             Checkbox(vm.autoLogin, { vm.changeAutoLogin(it) })
             Text(tr("Accedi automaticamente all'apertura", "Sign in automatically on launch"))
         }
-        Button(
-            onClick = { vm.connect(Server(host, port.toIntOrNull() ?: 22, user.ifBlank { "root" }, pass, key)) },
-            enabled = host.isNotBlank() && !vm.connecting, modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (vm.connecting) tr("Connessione...", "Connecting...") else tr("Connetti", "Connect")) }
+        UnraidButton(
+            if (vm.connecting) tr("Connessione...", "Connecting...") else tr("Connetti", "Connect"),
+            Modifier.fillMaxWidth(), enabled = host.isNotBlank() && !vm.connecting,
+        ) { vm.connect(Server(host, port.toIntOrNull() ?: 22, user.ifBlank { "root" }, pass, key)) }
     }
 }
 
@@ -176,15 +184,18 @@ fun MainScreen(vm: MainVM) {
             if (tab == Tab.Files && vm.path != "/mnt" && vm.path != "/") BackHandler { vm.up() }
             Scaffold(
                 topBar = {
-                    TopAppBar(
-                        title = { Text(tab.label) },
-                        actions = { IconButton({ settings = true }) { Icon(Icons.Default.Settings, tr("Impostazioni", "Settings")) } },
-                    )
+                    UnraidTopBar(tab.label, actions = { IconButton({ settings = true }) { Icon(Icons.Default.Settings, tr("Impostazioni", "Settings")) } })
                 },
                 bottomBar = {
-                    NavigationBar {
+                    NavigationBar(containerColor = UnraidBlack) {
                         Tab.entries.forEach {
-                            NavigationBarItem(tab == it, { tab = it }, { LiveIcon(it, tab == it) }, label = { Text(it.label, fontSize = 10.sp, maxLines = 1) })
+                            NavigationBarItem(
+                                tab == it, { tab = it }, { LiveIcon(it, tab == it) }, label = { Text(it.label, fontSize = 10.sp, maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = UnraidOrange, selectedTextColor = UnraidOrange, indicatorColor = Color.Transparent,
+                                    unselectedIconColor = Color(0xFFB8B6B6), unselectedTextColor = Color(0xFFB8B6B6),
+                                ),
+                            )
                         }
                     }
                 },
@@ -192,7 +203,7 @@ fun MainScreen(vm: MainVM) {
                 // cambio scheda: la nuova entra scorrendo dal lato verso cui ci si sposta, la vecchia esce sfumando
                 AnimatedContent(
                     targetState = tab,
-                    modifier = Modifier.padding(pad).fillMaxSize(),
+                    modifier = Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize(),
                     transitionSpec = {
                         val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
                         (slideInHorizontally(tween(300, easing = EaseOutCubic)) { (it * 0.12f * dir).toInt() } + fadeIn(tween(300, easing = EaseOutCubic))) togetherWith
@@ -253,7 +264,7 @@ fun LiveIcon(tab: Tab, active: Boolean) {
 /** Cartella disegnata: open=0 chiusa, open=1 aperta (il fronte si abbassa e due fogli salgono). */
 @Composable
 fun FolderIcon(open: Float, color: Color, modifier: Modifier = Modifier) {
-    val paper = MaterialTheme.colorScheme.surface
+    val paper = UnraidBlack
     Canvas(modifier.size(24.dp)) {
         val u = size.width / 24f
         fun r(v: Float) = CornerRadius(v * u)
@@ -306,7 +317,7 @@ fun AnimBar(value: Float, modifier: Modifier = Modifier) {
 fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     Scaffold(topBar = {
-        TopAppBar(title = { Text(tr("Impostazioni", "Settings")) }, navigationIcon = {
+        UnraidTopBar(tr("Impostazioni", "Settings"), navigationIcon = {
             IconButton(onBack) { Icon(Icons.Default.ArrowBack, tr("Indietro", "Back")) }
         })
     }) { pad ->
@@ -331,8 +342,8 @@ fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text("${vm.saved.user}@${vm.saved.host}", style = MaterialTheme.typography.bodySmall)
-            Button({ vm.logout(); onBack() }, Modifier.fillMaxWidth()) { Text(tr("Esci (dimentica la password)", "Log out (forget password)")) }
-            OutlinedButton({ vm.disconnect(); onBack() }, Modifier.fillMaxWidth()) { Text(tr("Disconnetti", "Disconnect")) }
+            UnraidButton(tr("Esci (dimentica la password)", "Log out (forget password)"), Modifier.fillMaxWidth()) { vm.logout(); onBack() }
+            UnraidButton(tr("Disconnetti", "Disconnect"), Modifier.fillMaxWidth()) { vm.disconnect(); onBack() }
         }
     }
 }
@@ -373,8 +384,8 @@ fun HomeTab(vm: MainVM, onOpenDisk: (String) -> Unit) {
             }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton({ confirm = true }) { Text(tr("Riavvia", "Reboot")) }
-                    OutlinedButton({ confirm = false }) { Text(tr("Spegni", "Shut down")) }
+                    UnraidButton(tr("Riavvia", "Reboot")) { confirm = true }
+                    UnraidButton(tr("Spegni", "Shut down")) { confirm = false }
                 }
             }
         }
