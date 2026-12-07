@@ -22,6 +22,7 @@ data class Container(
     val state: String, val status: String,
     val cpu: String = "", val mem: String = "",
     val icon: String = "", val webui: String = "", val ports: String = "",
+    val autostart: Boolean = false,
 ) { val running get() = state == "running"; val paused get() = state == "paused" }
 
 data class RemoteFile(val name: String, val path: String, val isDir: Boolean, val size: Long, val mtime: Long)
@@ -36,6 +37,7 @@ fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
 /** Tutto passa da SSH/SFTP: funziona su qualsiasi versione di Unraid, senza API. */
 class UnraidClient(private val server: Server) {
+    private val AUTOSTART = "/var/lib/docker/unraid-autostart"
     private var session: Session? = null
 
     @Synchronized
@@ -132,14 +134,29 @@ class UnraidClient(private val server: Server) {
     fun power(reboot: Boolean) { exec(if (reboot) "nohup sh -c 'sleep 1; reboot' >/dev/null 2>&1 &" else "nohup sh -c 'sleep 1; poweroff' >/dev/null 2>&1 &") }
 
     // ---------- Docker ----------
-    fun containers(): List<Container> =
-        exec(
+    fun containers(): List<Container> {
+        val out = exec(
             "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|" +
-                "{{.Label \"net.unraid.docker.icon\"}}|{{.Label \"net.unraid.docker.webui\"}}|{{.Ports}}'",
-        ).lines().mapNotNull {
+                "{{.Label \"net.unraid.docker.icon\"}}|{{.Label \"net.unraid.docker.webui\"}}|{{.Ports}}'" +
+                "; echo @@AUTO; cat $AUTOSTART 2>/dev/null",
+        )
+        // una riga per container: "nome" oppure "nome attesa"
+        val auto = out.substringAfter("@@AUTO", "").lines().map { it.trim().substringBefore(' ') }.filter { it.isNotEmpty() }.toSet()
+        return out.substringBefore("@@AUTO").lines().mapNotNull {
             val f = it.split("|")
-            if (f.size < 8) null else Container(f[0], f[1], f[2], f[3], f[4], icon = f[5], webui = f[6], ports = f[7])
+            if (f.size < 8) null else Container(f[0], f[1], f[2], f[3], f[4], icon = f[5], webui = f[6], ports = f[7], autostart = f[1] in auto)
         }.sortedWith(compareByDescending<Container> { it.running }.thenBy { it.name.lowercase() })
+    }
+
+    /** Stesso file usato dalla GUI di Unraid. Le righe degli altri container (e le loro attese) restano intatte. */
+    fun setAutostart(name: String, on: Boolean) {
+        val out = exec(
+            "f=$AUTOSTART; t=\$f.tmp; touch \"\$f\" && awk -v n=${q(name)} -v on=${if (on) 1 else 0} " +
+                "'\$1==n { if (on && !seen) { print; seen=1 }; next } { print } END { if (on && !seen) print n }' \"\$f\" > \"\$t\" " +
+                "&& mv \"\$t\" \"\$f\" && { [ -s \"\$f\" ] || rm -f \"\$f\"; } 2>&1",
+        )
+        if (out.isNotBlank()) error(out.trim())
+    }
 
     /** id -> (cpu, mem). Lento (campiona ogni container): va chiamato dopo aver mostrato la lista. */
     fun stats(): Map<String, Pair<String, String>> = runCatching {

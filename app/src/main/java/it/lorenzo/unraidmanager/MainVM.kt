@@ -33,6 +33,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     var theme by mutableStateOf(settings.getString("theme", "system") ?: "system")
     var autoLogin by mutableStateOf(settings.getBoolean("autologin", false))
     var saved by mutableStateOf(loadServer())
+    var autoUpdate by mutableStateOf(settings.getBoolean("autoupdate", false))
+    var update by mutableStateOf<Update?>(null)
+    var downloading by mutableStateOf(false)
+    val version: String = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "0"
     var connected by mutableStateOf(false)
     var connecting by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
@@ -58,6 +62,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         L.lang = settings.getString("lang", null) ?: if (java.util.Locale.getDefault().language == "it") "it" else "en"
         File(app.cacheDir, "open").deleteRecursively()
         if (autoLogin && saved.host.isNotBlank()) connect(saved)
+        if (autoUpdate) checkUpdate(manual = false)
     }
 
     fun setLang(l: String) { L.lang = l; settings.edit().putString("lang", l).apply() }
@@ -133,6 +138,42 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     private fun loadStats() = io(busy = false) {
         val st = c().stats()
         containers = containers.map { ct -> st[ct.id]?.let { ct.copy(cpu = it.first, mem = it.second) } ?: ct }
+    }
+
+    fun autostart(ct: Container, on: Boolean) = io {
+        c().setAutostart(ct.name, on)
+        containers = containers.map { if (it.id == ct.id) it.copy(autostart = on) else it }
+    }
+
+    // ---------- Aggiornamenti di Unmanager ----------
+    fun changeAutoUpdate(b: Boolean) { autoUpdate = b; settings.edit().putBoolean("autoupdate", b).apply() }
+
+    /** All'avvio gli errori (es. niente rete) restano silenziosi; con "Controlla ora" vengono mostrati. */
+    fun checkUpdate(manual: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val u = Updater.latest()
+            if (u != null && Updater.newer(u.version, version)) update = u
+            else if (manual) message = tr("Hai già l'ultima versione", "You already have the latest version")
+        } catch (e: Exception) {
+            if (manual) message = tr("Controllo non riuscito: ", "Check failed: ") + e.message
+        }
+    }
+
+    fun installUpdate() {
+        val u = update ?: return
+        update = null
+        viewModelScope.launch(Dispatchers.IO) {
+            downloading = true
+            try {
+                val ctx = getApplication<Application>()
+                val file = File(File(ctx.cacheDir, "open").apply { mkdirs() }, "Unmanager-${u.version}.apk")
+                Updater.download(u.url, file)
+                external = ExternalOpen(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", file), "application/vnd.android.package-archive")
+            } catch (e: Exception) {
+                message = tr("Download non riuscito: ", "Download failed: ") + e.message
+            }
+            downloading = false
+        }
     }
 
     fun docker(action: String, ct: Container) = io {

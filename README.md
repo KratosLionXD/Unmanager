@@ -12,6 +12,7 @@ App Android nativa per gestire un server Unraid dal telefono, via SSH/SFTP: funz
 - **Files**: browse, upload, download, rename, delete, move, copy, new folder; open photos and text in the app, stream videos/audio to an external player.
 - **Terminal**: run single commands.
 - Pull to refresh, light/dark/system theme, Italian/English, optional auto-login.
+- Optional update check on launch (from the GitHub releases of this repository), with in-app download.
 
 ## Setup
 1. On Unraid enable SSH: *Settings → Management Access → Use SSH*.
@@ -21,7 +22,7 @@ App Android nativa per gestire un server Unraid dal telefono, via SSH/SFTP: funz
 ## Security notes
 - Credentials are stored on the device in `EncryptedSharedPreferences`; *Log out* in Settings forgets them.
 - Host keys are **not** verified (`StrictHostKeyChecking=no`): meant for a trusted local network. Do not expose SSH to the internet.
-- Nothing is sent anywhere except to the server you enter; the app has no analytics or backend.
+- No analytics or backend: the app only talks to your server, loads Docker icons from the URLs set on your containers and, if you enable or run the update check, contacts GitHub.
 
 ## Build
 Requires JDK 17 and the Android SDK (`local.properties` with `sdk.dir`).

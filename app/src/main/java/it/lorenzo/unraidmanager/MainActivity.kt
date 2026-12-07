@@ -35,6 +35,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -89,11 +90,25 @@ fun Root(vm: MainVM) {
             vm.external = null
         }
     }
+    vm.update?.let { u ->
+        AlertDialog(
+            onDismissRequest = { vm.update = null },
+            title = { Text(tr("Nuova versione ${u.version}", "New version ${u.version}")) },
+            text = { Text(tr("È disponibile un aggiornamento di Unmanager (hai la ${vm.version}). Dopo il download Android chiede conferma per installarlo.", "An Unmanager update is available (you have ${vm.version}). After the download Android asks you to confirm the installation.")) },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton({ vm.installUpdate() }) { Text(tr("Aggiorna ora", "Update now")) }
+                    TextButton({ vm.update = null }) { Text(tr("Più tardi", "Later")) }
+                    TextButton({ vm.changeAutoUpdate(false); vm.update = null }) { Text(tr("Non ricordarmelo più", "Don't remind me again")) }
+                }
+            },
+        )
+    }
     // Nessun margine di sistema qui: lo applicano già le barre delle schermate interne (altrimenti si somma due volte)
     Scaffold(snackbarHost = { SnackbarHost(snack, Modifier.navigationBarsPadding()) }, contentWindowInsets = WindowInsets(0, 0, 0, 0)) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             if (vm.connected) MainScreen(vm) else ConnectScreen(vm)
-            if (vm.loading || vm.connecting) LinearProgressIndicator(Modifier.fillMaxWidth().statusBarsPadding().align(Alignment.TopCenter))
+            if (vm.loading || vm.connecting || vm.downloading) LinearProgressIndicator(Modifier.fillMaxWidth().statusBarsPadding().align(Alignment.TopCenter))
         }
     }
 }
@@ -303,6 +318,19 @@ fun TerminalIcon(cursorAlpha: Float, color: Color, modifier: Modifier = Modifier
     }
 }
 
+/** Pulsante a icona che, tenendolo premuto, spiega cosa fa. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TipButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(label, fontSize = 13.sp) } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(onClick) { Icon(icon, label) }
+    }
+}
+
 /** Barra di avanzamento che si riempie fino al valore quando compare e segue i cambi. */
 @Composable
 fun AnimBar(value: Float, modifier: Modifier = Modifier) {
@@ -341,6 +369,15 @@ fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
                 Text(tr("Accedi automaticamente all'apertura", "Sign in automatically on launch"))
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Row(Modifier.fillMaxWidth().clickable { vm.changeAutoUpdate(!vm.autoUpdate) }, verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(tr("Controlla aggiornamenti all'avvio", "Check for updates on launch"))
+                    Text(tr("Versione installata: ", "Installed version: ") + vm.version, fontSize = 12.sp)
+                }
+                Switch(vm.autoUpdate, { vm.changeAutoUpdate(it) })
+            }
+            UnraidButton(tr("Controlla ora", "Check now"), Modifier.fillMaxWidth()) { vm.checkUpdate(manual = true) }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text("${vm.saved.user}@${vm.saved.host}", style = MaterialTheme.typography.bodySmall)
             UnraidButton(tr("Esci (dimentica la password)", "Log out (forget password)"), Modifier.fillMaxWidth()) { vm.logout(); onBack() }
             UnraidButton(tr("Disconnetti", "Disconnect"), Modifier.fillMaxWidth()) { vm.disconnect(); onBack() }
@@ -353,7 +390,7 @@ fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
 fun HomeTab(vm: MainVM, onOpenDisk: (String) -> Unit) {
     val i = vm.info
     var confirm by remember { mutableStateOf<Boolean?>(null) }
-    PullToRefreshBox(vm.loading, { vm.refreshInfo() }) {
+    PullToRefreshBox(vm.loading, { vm.refreshInfo() }, indicator = {}) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (i == null) { item { Text(tr("Caricamento...", "Loading...")) }; return@LazyColumn }
             item {
@@ -370,7 +407,6 @@ fun HomeTab(vm: MainVM, onOpenDisk: (String) -> Unit) {
                     }
                 }
             }
-            if (i.disks.none { it.mount.startsWith("/mnt/disks/") }) item { Text(tr("Nessun disco Unassigned Devices montato.", "No Unassigned Devices disk mounted."), fontSize = 12.sp) }
             items(i.disks, key = { it.mount }) { d ->
                 Card({ onOpenDisk(d.mount) }, Modifier.fillMaxWidth().animateItem()) {
                     Column(Modifier.padding(16.dp)) {
@@ -406,7 +442,7 @@ fun HomeTab(vm: MainVM, onOpenDisk: (String) -> Unit) {
 fun DockerTab(vm: MainVM) {
     val ctx = LocalContext.current
     var rm by remember { mutableStateOf<Container?>(null) }
-    PullToRefreshBox(vm.loading, { vm.refreshDocker() }) {
+    PullToRefreshBox(vm.loading, { vm.refreshDocker() }, indicator = {}) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.containers.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessun container (o Docker non attivo).", "No containers (or Docker is not running).")) }
             items(vm.containers, key = { it.id }) { ct ->
@@ -433,17 +469,22 @@ fun DockerTab(vm: MainVM) {
                         }
                         Row {
                             if (ct.running || ct.paused) {
-                                IconButton({ vm.docker("stop", ct) }) { Icon(Icons.Default.Stop, "Stop") }
-                                IconButton({ vm.docker("restart", ct) }) { Icon(Icons.Default.RestartAlt, tr("Riavvia", "Restart")) }
-                                IconButton({ vm.docker(if (ct.paused) "unpause" else "pause", ct) }) {
-                                    Icon(if (ct.paused) Icons.Default.PlayArrow else Icons.Default.Pause, "Pausa")
-                                }
-                            } else IconButton({ vm.docker("start", ct) }) { Icon(Icons.Default.PlayArrow, tr("Avvia", "Start")) }
-                            if (web != null && ct.running) IconButton({
+                                TipButton(Icons.Default.Stop, tr("Ferma il container", "Stop the container")) { vm.docker("stop", ct) }
+                                TipButton(Icons.Default.RestartAlt, tr("Riavvia il container", "Restart the container")) { vm.docker("restart", ct) }
+                                TipButton(
+                                    if (ct.paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                    if (ct.paused) tr("Riprendi dalla pausa", "Resume from pause") else tr("Metti in pausa (sospende senza chiudere)", "Pause (suspend without closing)"),
+                                ) { vm.docker(if (ct.paused) "unpause" else "pause", ct) }
+                            } else TipButton(Icons.Default.PlayArrow, tr("Avvia il container", "Start the container")) { vm.docker("start", ct) }
+                            if (web != null && ct.running) TipButton(Icons.Default.Language, tr("Apri l'interfaccia web (WebUI)", "Open the web interface (WebUI)")) {
                                 try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web))) } catch (_: Exception) { vm.message = web }
-                            }) { Icon(Icons.Default.Language, "WebUI") }
-                            IconButton({ vm.showLogs(ct) }) { Icon(Icons.Default.Description, "Log") }
-                            IconButton({ rm = ct }) { Icon(Icons.Default.Delete, tr("Rimuovi", "Remove")) }
+                            }
+                            TipButton(Icons.Default.Description, tr("Log: registro di cosa sta facendo", "Logs: record of what it is doing")) { vm.showLogs(ct) }
+                            TipButton(Icons.Default.Delete, tr("Rimuovi il container", "Remove the container")) { rm = ct }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("Avvio automatico", "Autostart"), Modifier.weight(1f), fontSize = 13.sp)
+                            Switch(ct.autostart, { vm.autostart(ct, it) })
                         }
                     }
                 }
@@ -476,7 +517,7 @@ fun DockerTab(vm: MainVM) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VmTab(vm: MainVM) {
-    PullToRefreshBox(vm.loading, { vm.refreshVms() }) {
+    PullToRefreshBox(vm.loading, { vm.refreshVms() }, indicator = {}) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.vms.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessuna VM (o il servizio VM è disattivato).", "No VMs (or the VM service is disabled).")) }
             items(vm.vms, key = { it.name }) { v ->
@@ -485,9 +526,9 @@ fun VmTab(vm: MainVM) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Text(v.name, style = MaterialTheme.typography.titleMedium); Text(v.state, fontSize = 12.sp) }
                         if (on) {
-                            IconButton({ vm.vm("shutdown", v) }) { Icon(Icons.Default.PowerSettingsNew, tr("Arresta", "Shut down")) }
-                            IconButton({ vm.vm("destroy", v) }) { Icon(Icons.Default.Stop, tr("Forza spegnimento", "Force off")) }
-                        } else IconButton({ vm.vm("start", v) }) { Icon(Icons.Default.PlayArrow, tr("Avvia", "Start")) }
+                            TipButton(Icons.Default.PowerSettingsNew, tr("Arresta la VM (spegnimento normale)", "Shut down the VM (normal)")) { vm.vm("shutdown", v) }
+                            TipButton(Icons.Default.Stop, tr("Forza lo spegnimento (come staccare la spina)", "Force off (like pulling the plug)")) { vm.vm("destroy", v) }
+                        } else TipButton(Icons.Default.PlayArrow, tr("Avvia la VM", "Start the VM")) { vm.vm("start", v) }
                     }
                 }
             }
@@ -518,11 +559,11 @@ fun FilesTab(vm: MainVM) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton({ vm.up() }, enabled = vm.path != "/") { Icon(Icons.Default.ArrowUpward, tr("Su", "Up")) }
             Text(vm.path, Modifier.weight(1f).horizontalScroll(rememberScrollState()), fontFamily = FontFamily.Monospace, fontSize = 13.sp, maxLines = 1)
-            IconButton({ ask = "mkdir" }) { Icon(Icons.Default.CreateNewFolder, tr("Nuova cartella", "New folder")) }
-            IconButton({ pickLauncher.launch(arrayOf("*/*")) }) { Icon(Icons.Default.Upload, tr("Carica", "Upload")) }
+            TipButton(Icons.Default.CreateNewFolder, tr("Nuova cartella", "New folder")) { ask = "mkdir" }
+            TipButton(Icons.Default.Upload, tr("Carica un file dal telefono", "Upload a file from the phone")) { pickLauncher.launch(arrayOf("*/*")) }
         }
         HorizontalDivider()
-        PullToRefreshBox(vm.loading, { vm.refreshFiles() }, Modifier.fillMaxSize()) {
+        PullToRefreshBox(vm.loading, { vm.refreshFiles() }, Modifier.fillMaxSize(), indicator = {}) {
             // entrando in una cartella la lista scorre da destra, risalendo da sinistra; a parità di cartella (aggiornamento) non si muove
             AnimatedContent(
                 targetState = vm.listing,
