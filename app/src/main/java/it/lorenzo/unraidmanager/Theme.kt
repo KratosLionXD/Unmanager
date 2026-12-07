@@ -1,11 +1,18 @@
 package it.lorenzo.unraidmanager
 
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -67,7 +74,28 @@ fun UnraidTopBar(title: String, navigationIcon: @Composable () -> Unit = {}, act
                 titleContentColor = Color.White, actionIconContentColor = Color.White, navigationIconContentColor = Color.White,
             ),
         )
+        UnraidLine(LocalBusy.current)
+    }
+}
+
+/** true mentre l'app sta caricando qualcosa. */
+val LocalBusy = compositionLocalOf { false }
+
+/** La riga sotto l'intestazione: ferma di norma; durante un caricamento un tratto acceso la percorre. */
+@Composable
+fun UnraidLine(busy: Boolean) {
+    if (!busy) {
         Box(Modifier.fillMaxWidth().height(3.dp).background(UnraidGradient))
+        return
+    }
+    val t by rememberInfiniteTransition(label = "line").animateFloat(
+        0f, 1f, infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing)), label = "sweep",
+    )
+    Canvas(Modifier.fillMaxWidth().height(3.dp).clipToBounds()) {
+        drawRect(UnraidBlack) // fondo scuro come l'intestazione, anche col tema chiaro
+        drawRect(UnraidGradient, alpha = .25f)
+        val w = size.width * .4f
+        drawRect(UnraidGradient, topLeft = Offset(-w + (size.width + w) * t, 0f), size = Size(w, size.height))
     }
 }
 

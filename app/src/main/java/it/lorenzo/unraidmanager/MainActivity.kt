@@ -107,8 +107,10 @@ fun Root(vm: MainVM) {
     // Nessun margine di sistema qui: lo applicano già le barre delle schermate interne (altrimenti si somma due volte)
     Scaffold(snackbarHost = { SnackbarHost(snack, Modifier.navigationBarsPadding()) }, contentWindowInsets = WindowInsets(0, 0, 0, 0)) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            if (vm.connected) MainScreen(vm) else ConnectScreen(vm)
-            if (vm.loading || vm.connecting || vm.downloading) LinearProgressIndicator(Modifier.fillMaxWidth().statusBarsPadding().align(Alignment.TopCenter))
+            val busy = vm.loading || vm.connecting || vm.downloading
+            CompositionLocalProvider(LocalBusy provides busy) { if (vm.connected) MainScreen(vm) else ConnectScreen(vm) }
+            // da connessi si anima la riga dell'intestazione; nell'accesso non c'è intestazione
+            if (busy && !vm.connected) LinearProgressIndicator(Modifier.fillMaxWidth().statusBarsPadding().align(Alignment.TopCenter))
         }
     }
 }
