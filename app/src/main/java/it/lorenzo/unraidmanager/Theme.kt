@@ -84,7 +84,9 @@ val LocalBusy = compositionLocalOf { false }
 /** La riga sotto l'intestazione: ferma di norma; durante un caricamento un tratto acceso la percorre. */
 @Composable
 fun UnraidLine(busy: Boolean) {
-    if (!busy) {
+    // 0 = riga piena, 1 = animazione di caricamento. Il passaggio è sfumato: a fine caricamento la riga piena riaffiora senza stacchi.
+    val level by animateFloatAsState(if (busy) 1f else 0f, tween(if (busy) 200 else 700), label = "level")
+    if (level == 0f) {
         Box(Modifier.fillMaxWidth().height(3.dp).background(UnraidGradient))
         return
     }
@@ -96,6 +98,7 @@ fun UnraidLine(busy: Boolean) {
         drawRect(UnraidGradient, alpha = .25f)
         val w = size.width * .4f
         drawRect(UnraidGradient, topLeft = Offset(-w + (size.width + w) * t, 0f), size = Size(w, size.height))
+        drawRect(UnraidGradient, alpha = 1f - level) // la riga piena sopra, in dissolvenza
     }
 }
 
