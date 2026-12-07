@@ -107,7 +107,7 @@ fun Root(vm: MainVM) {
     // Nessun margine di sistema qui: lo applicano già le barre delle schermate interne (altrimenti si somma due volte)
     Scaffold(snackbarHost = { SnackbarHost(snack, Modifier.navigationBarsPadding()) }, contentWindowInsets = WindowInsets(0, 0, 0, 0)) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            val busy = vm.loading || vm.connecting || vm.downloading
+            val busy = vm.loading || vm.connecting || vm.downloading || vm.working != null
             CompositionLocalProvider(LocalBusy provides busy) { if (vm.connected) MainScreen(vm) else ConnectScreen(vm) }
             // da connessi si anima la riga dell'intestazione; nell'accesso non c'è intestazione
             if (busy && !vm.connected) LinearProgressIndicator(Modifier.fillMaxWidth().statusBarsPadding().align(Alignment.TopCenter))
@@ -165,6 +165,7 @@ fun ConnectScreen(vm: MainVM) {
 
 enum class Tab(val it: String, val en: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     Home("Server", "Server", Icons.Default.Dns), Docker("Docker", "Docker", Icons.Default.ViewInAr), Vm("VM", "VM", Icons.Default.Computer),
+    Apps("Apps", "Apps", Icons.Default.Apps), Plugins("Plugin", "Plugins", Icons.Default.Extension),
     Files("File", "Files", Icons.Default.Folder), Term("Terminale", "Terminal", Icons.Default.Terminal);
     val label get() = tr(it, en)
 }
@@ -174,12 +175,17 @@ enum class Tab(val it: String, val en: String, val icon: androidx.compose.ui.gra
 fun MainScreen(vm: MainVM) {
     var tab by remember { mutableStateOf(Tab.Home) }
     var settings by remember { mutableStateOf(false) }
+    val tabs = Tab.entries.filter { it.name !in vm.hiddenTabs }
+    if (tab !in tabs) tab = Tab.Home
     LaunchedEffect(tab) {
         when (tab) {
             Tab.Home -> vm.refreshInfo(); Tab.Docker -> vm.refreshDocker(); Tab.Vm -> vm.refreshVms()
+            Tab.Plugins -> vm.refreshPlugins()
+            Tab.Apps -> vm.loadApps()
             Tab.Files -> vm.refreshFiles(vm.wantPath ?: vm.path); else -> {}
         }
     }
+    ProgressDialog(vm)
     // Impostazioni: la pagina entra da destra (come un livello in più) ed esce tornando a destra
     AnimatedContent(
         targetState = settings,
@@ -205,7 +211,7 @@ fun MainScreen(vm: MainVM) {
                 },
                 bottomBar = {
                     NavigationBar(containerColor = UnraidBlack) {
-                        Tab.entries.forEach {
+                        tabs.forEach {
                             NavigationBarItem(
                                 tab == it, { tab = it }, { LiveIcon(it, tab == it) }, label = { Text(it.label, fontSize = 10.sp, maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(
@@ -229,13 +235,39 @@ fun MainScreen(vm: MainVM) {
                     label = "tabs",
                 ) { t ->
                     when (t) {
-                        Tab.Home -> HomeTab(vm) { mount -> vm.wantPath = mount; tab = Tab.Files }
-                        Tab.Docker -> DockerTab(vm); Tab.Vm -> VmTab(vm)
+                        Tab.Home -> HomeTab(vm) { mount -> if (Tab.Files in tabs) { vm.wantPath = mount; tab = Tab.Files } }
+                        Tab.Docker -> DockerTab(vm); Tab.Vm -> VmTab(vm); Tab.Plugins -> PluginsTab(vm)
+                        Tab.Apps -> AppsTab(vm)
                         Tab.Files -> FilesTab(vm); Tab.Term -> TermTab(vm)
                     }
                 }
             }
         }
+    }
+}
+
+/** Quello che sta facendo il server durante un aggiornamento, una rimozione o un'installazione. */
+@Composable
+fun ProgressDialog(vm: MainVM) {
+    if (vm.progressOpen) {
+        val scroll = rememberScrollState()
+        LaunchedEffect(vm.progressText) { scroll.animateScrollTo(scroll.maxValue) }
+        AlertDialog(
+            onDismissRequest = { vm.progressOpen = false },
+            title = { Text(vm.progressTitle.orEmpty()) },
+            text = {
+                Box(Modifier.fillMaxWidth().height(360.dp).verticalScroll(scroll)) {
+                    Text(
+                        vm.progressText.ifEmpty {
+                            if (vm.working != null) tr("In attesa dei messaggi di Unraid...", "Waiting for messages from Unraid...")
+                            else tr("Nessun dettaglio ricevuto dal server.", "No details received from the server.")
+                        },
+                        fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+                    )
+                }
+            },
+            confirmButton = { TextButton({ vm.progressOpen = false }) { Text(if (vm.working != null) tr("Nascondi", "Hide") else tr("Chiudi", "Close")) } },
+        )
     }
 }
 
@@ -271,6 +303,8 @@ fun LiveIcon(tab: Tab, active: Boolean) {
                 Tab.Home -> translationY = -4.dp.toPx() * kotlin.math.sin(v * Math.PI.toFloat() * 2) * fade // il server "pulsa"
                 Tab.Docker -> if (v < .5f) translationY = -7.dp.toPx() * kotlin.math.sin(minOf(v * 2, 1f) * Math.PI.toFloat()) // il container fa un saltello
                 Tab.Vm -> rotationZ = 14f * fade * kotlin.math.sin(v * Math.PI.toFloat() * 5) // lo schermo si inclina
+                Tab.Apps -> { val k = 1f + .25f * kotlin.math.sin(v * Math.PI.toFloat()); scaleX = grow * k; scaleY = grow * k } // le tessere si allargano
+                Tab.Plugins -> rotationZ = 360f * EaseOutCubic.transform(v) // il pezzo gira per trovare l'incastro
                 Tab.Files -> {} // disegnata a parte (FolderIcon)
                 Tab.Term -> {} // disegnata a parte (TerminalIcon)
             }
@@ -366,6 +400,15 @@ fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text(tr("Finestre da mostrare", "Tabs to show"), style = MaterialTheme.typography.titleMedium)
+            // la scheda Server resta sempre: è il punto di partenza
+            Tab.entries.filter { it != Tab.Home }.forEach { t ->
+                val shown = t.name !in vm.hiddenTabs
+                Row(Modifier.fillMaxWidth().clickable { vm.showTab(t.name, !shown) }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(shown, { vm.showTab(t.name, it) }); Text(t.label)
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Row(Modifier.fillMaxWidth().clickable { vm.changeAutoLogin(!vm.autoLogin) }, verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(vm.autoLogin, { vm.changeAutoLogin(it) })
                 Text(tr("Accedi automaticamente all'apertura", "Sign in automatically on launch"))
@@ -414,7 +457,7 @@ fun HomeTab(vm: MainVM, onOpenDisk: (String) -> Unit) {
                     Column(Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("${d.mount}  —  ${d.used} / ${d.size} (${d.pct}%)", Modifier.weight(1f))
-                            Icon(Icons.Default.ChevronRight, tr("Apri", "Open"))
+                            if (Tab.Files.name !in vm.hiddenTabs) Icon(Icons.Default.ChevronRight, tr("Apri", "Open"))
                         }
                         AnimBar(d.pct / 100f, Modifier.fillMaxWidth().padding(top = 6.dp))
                     }
@@ -439,11 +482,12 @@ fun HomeTab(vm: MainVM, onOpenDisk: (String) -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DockerTab(vm: MainVM) {
     val ctx = LocalContext.current
     var rm by remember { mutableStateOf<Container?>(null) }
+    var up by remember { mutableStateOf<Container?>(null) }
     PullToRefreshBox(vm.loading, { vm.refreshDocker() }, indicator = {}) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.containers.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessun container (o Docker non attivo).", "No containers (or Docker is not running).")) }
@@ -469,7 +513,11 @@ fun DockerTab(vm: MainVM) {
                                 Text(ct.status + if (ct.cpu.isNotEmpty()) "  ·  ${ct.cpu}  ·  ${ct.mem}" else "", fontSize = 12.sp)
                             }
                         }
-                        Row {
+                        if (vm.working == ct.name) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("Sto ricreando il container...", "Recreating the container..."), Modifier.weight(1f).padding(vertical = 12.dp), fontSize = 13.sp, color = UnraidOrange)
+                            if (vm.progressTitle != null) TextButton({ vm.progressOpen = true }) { Text(tr("Dettagli", "Details")) }
+                        }
+                        else FlowRow {
                             if (ct.running || ct.paused) {
                                 TipButton(Icons.Default.Stop, tr("Ferma il container", "Stop the container")) { vm.docker("stop", ct) }
                                 TipButton(Icons.Default.RestartAlt, tr("Riavvia il container", "Restart the container")) { vm.docker("restart", ct) }
@@ -482,7 +530,12 @@ fun DockerTab(vm: MainVM) {
                                 try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web))) } catch (_: Exception) { vm.message = web }
                             }
                             TipButton(Icons.Default.Description, tr("Log: registro di cosa sta facendo", "Logs: record of what it is doing")) { vm.showLogs(ct) }
+                            if (ct.template) TipButton(Icons.Default.Edit, tr("Modifica porte, cartelle e variabili", "Edit ports, paths and variables")) { vm.edit(ct) }
                             TipButton(Icons.Default.Delete, tr("Rimuovi il container", "Remove the container")) { rm = ct }
+                        }
+                        if (ct.updatable && vm.working != ct.name) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("Aggiornamento disponibile", "Update available"), Modifier.weight(1f), fontSize = 13.sp, color = UnraidOrange)
+                            UnraidButton(tr("Aggiorna", "Update")) { up = ct }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(tr("Avvio automatico", "Autostart"), Modifier.weight(1f), fontSize = 13.sp)
@@ -502,6 +555,16 @@ fun DockerTab(vm: MainVM) {
             dismissButton = { TextButton({ rm = null }) { Text(tr("Annulla", "Cancel")) } },
         )
     }
+    up?.let { ct ->
+        AlertDialog(
+            onDismissRequest = { up = null },
+            title = { Text(tr("Aggiornare ${ct.name}?", "Update ${ct.name}?")) },
+            text = { Text(tr("Scarica la nuova immagine e ricrea il container: per qualche istante sarà fermo.", "Downloads the new image and recreates the container: it will be down for a moment.")) },
+            confirmButton = { TextButton({ vm.updateContainer(ct); up = null }) { Text(tr("Aggiorna", "Update")) } },
+            dismissButton = { TextButton({ up = null }) { Text(tr("Annulla", "Cancel")) } },
+        )
+    }
+    vm.editing?.let { TemplateEditor(vm, it) }
     vm.logTitle?.let { t ->
         AlertDialog(
             onDismissRequest = { vm.closeLogs() },
@@ -514,6 +577,54 @@ fun DockerTab(vm: MainVM) {
             confirmButton = { TextButton({ vm.closeLogs() }) { Text(tr("Chiudi", "Close")) } },
         )
     }
+}
+
+/** Modifica delle voci del template a tutto schermo. */
+@Composable
+fun TemplateEditor(vm: MainVM, t: Template) {
+    val values = remember(t) { mutableStateMapOf<Int, String>() }
+    var confirm by remember { mutableStateOf(false) }
+    val changes = t.fields.mapNotNull { f -> values[f.index]?.takeIf { it != f.value }?.let { f.index to it } }.toMap()
+    Dialog({ vm.editing = null }, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ vm.editing = null }) { Icon(Icons.Default.Close, tr("Chiudi", "Close")) }
+                    Text(t.container, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    UnraidButton(tr("Salva", "Save"), enabled = changes.isNotEmpty() && !t.extraNetworks) { confirm = true }
+                }
+                HorizontalDivider()
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (t.extraNetworks) item { Text(tr("Questo container usa reti aggiuntive che andrebbero perse: modificalo dalla GUI di Unraid.", "This container uses extra networks that would be lost: edit it in the Unraid web UI."), color = UnraidOrange) }
+                    if (t.fields.isEmpty()) item { Text(tr("Il template non ha voci modificabili.", "The template has no editable entries.")) }
+                    items(t.fields, key = { it.index }) { f ->
+                        val kind = when (f.type.lowercase()) {
+                            "port" -> tr("Porta sul server → ${f.target}/${f.mode.ifBlank { "tcp" }} nel container", "Server port → ${f.target}/${f.mode.ifBlank { "tcp" }} in the container")
+                            "path" -> tr("Cartella sul server → ${f.target}", "Server folder → ${f.target}")
+                            "device" -> tr("Dispositivo", "Device")
+                            "label" -> tr("Etichetta ${f.target}", "Label ${f.target}")
+                            else -> tr("Variabile ${f.target}", "Variable ${f.target}")
+                        }
+                        OutlinedTextField(
+                            values[f.index] ?: f.value, { values[f.index] = it }, Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text(f.name.ifBlank { f.target }) },
+                            placeholder = { if (f.default.isNotEmpty() && !f.secret) Text(f.default) },
+                            supportingText = { Text(kind + if (f.default.isNotEmpty() && !f.secret) tr("  ·  se vuoto: ${f.default}", "  ·  if empty: ${f.default}") else "") },
+                            visualTransformation = if (f.secret) PasswordVisualTransformation() else VisualTransformation.None,
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = if (f.secret) KeyboardType.Password else KeyboardType.Uri),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(tr("Applicare le modifiche?", "Apply the changes?")) },
+        text = { Text(tr("${t.container} verrà ricreato. Se non riparte, torna la configurazione di prima.", "${t.container} will be recreated. If it does not start, the previous configuration is restored.")) },
+        confirmButton = { TextButton({ confirm = false; vm.saveTemplate(t, changes) }) { Text(tr("Applica", "Apply")) } },
+        dismissButton = { TextButton({ confirm = false }) { Text(tr("Annulla", "Cancel")) } },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -535,6 +646,78 @@ fun VmTab(vm: MainVM) {
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PluginsTab(vm: MainVM) {
+    var rm by remember { mutableStateOf<Plugin?>(null) }
+    var up by remember { mutableStateOf<Plugin?>(null) }
+    var install by remember { mutableStateOf(false) }
+    PullToRefreshBox(vm.loading, { vm.refreshPlugins() }, indicator = {}) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    UnraidButton(tr("Cerca aggiornamenti", "Check for updates"), Modifier.fillMaxWidth(), enabled = !vm.loading) { vm.checkPlugins() }
+                    UnraidButton(tr("Installa da link", "Install from link"), Modifier.fillMaxWidth()) { install = true }
+                }
+            }
+            if (vm.plugins.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessun plugin installato.", "No plugins installed.")) }
+            items(vm.plugins, key = { it.file }) { p ->
+                Card(Modifier.fillMaxWidth().animateItem()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(p.name, style = MaterialTheme.typography.titleMedium)
+                                Text(listOf(p.version, p.author).filter { it.isNotEmpty() }.joinToString("  ·  "), fontSize = 12.sp)
+                            }
+                            TipButton(Icons.Default.Delete, tr("Rimuovi il plugin", "Remove the plugin")) { rm = p }
+                        }
+                        if (vm.working == p.name) TextButton({ vm.progressOpen = true }) { Text(tr("In corso... Dettagli", "Working... Details")) }
+                        else if (p.updatable) Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("Disponibile la ${p.latest}", "Version ${p.latest} available"), Modifier.weight(1f), fontSize = 13.sp, color = UnraidOrange)
+                            UnraidButton(tr("Aggiorna", "Update")) { up = p }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    up?.let { p ->
+        AlertDialog(
+            onDismissRequest = { up = null },
+            title = { Text(tr("Aggiornare ${p.name}?", "Update ${p.name}?")) },
+            text = { Text("${p.version} → ${p.latest}") },
+            confirmButton = { TextButton({ vm.updatePlugin(p); up = null }) { Text(tr("Aggiorna", "Update")) } },
+            dismissButton = { TextButton({ up = null }) { Text(tr("Annulla", "Cancel")) } },
+        )
+    }
+    rm?.let { p ->
+        AlertDialog(
+            onDismissRequest = { rm = null },
+            title = { Text(tr("Rimuovere ${p.name}?", "Remove ${p.name}?")) },
+            text = { Text(tr("Le funzioni aggiunte da questo plugin smetteranno di funzionare. Se ti serve per collegarti (es. Tailscale), potresti perdere l'accesso.", "The features added by this plugin will stop working. If you need it to connect (e.g. Tailscale), you may lose access.")) },
+            confirmButton = { TextButton({ vm.removePlugin(p); rm = null }) { Text(tr("Rimuovi", "Remove")) } },
+            dismissButton = { TextButton({ rm = null }) { Text(tr("Annulla", "Cancel")) } },
+        )
+    }
+    if (install) {
+        var url by remember { mutableStateOf("") }
+        val ok = url.startsWith("https://") && url.endsWith(".plg")
+        AlertDialog(
+            onDismissRequest = { install = false },
+            title = { Text(tr("Installa un plugin", "Install a plugin")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(url, { url = it.trim() }, label = { Text("https://....plg") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri))
+                    Text(tr("Un plugin ha il controllo completo del server: installa solo quelli di cui ti fidi.", "A plugin has full control of the server: only install ones you trust."), fontSize = 12.sp)
+                }
+            },
+            confirmButton = { TextButton({ vm.installPlugin(url); install = false }, enabled = ok) { Text(tr("Installa", "Install")) } },
+            dismissButton = { TextButton({ install = false }) { Text(tr("Annulla", "Cancel")) } },
+        )
     }
 }
 
