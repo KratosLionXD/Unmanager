@@ -24,6 +24,7 @@ data class Container(
     val icon: String = "", val webui: String = "", val ports: String = "",
     val autostart: Boolean = false,
     val template: Boolean = false, val updatable: Boolean = false,
+    val folder: Folder? = null,
 ) { val running get() = state == "running"; val paused get() = state == "paused" }
 
 data class Plugin(val file: String, val name: String, val author: String, val version: String, val latest: String) {
@@ -32,12 +33,6 @@ data class Plugin(val file: String, val name: String, val author: String, val ve
 }
 data class RemoteFile(val name: String, val path: String, val isDir: Boolean, val size: Long, val mtime: Long)
 data class Vm(val name: String, val state: String)
-data class DiskUse(val mount: String, val size: String, val used: String, val pct: Int)
-data class SysInfo(
-    val version: String, val uptime: String, val load: String,
-    val memPct: Int, val memText: String, val arrayState: String, val disks: List<DiskUse>,
-)
-
 fun q(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
 /** Tutto passa da SSH/SFTP: funziona su qualsiasi versione di Unraid, senza API. */
@@ -72,7 +67,16 @@ class UnraidClient(private val server: Server) {
         return session!!
     }
 
-    fun close() { session?.disconnect(); session = null }
+    fun close() { session?.disconnect(); session = null; forwards.clear() }
+
+    private val forwards = HashMap<String, Int>()
+
+    /** Porta locale che, dentro SSH, arriva a host:port visto dal server. */
+    @Synchronized
+    fun forward(host: String, port: Int): Int {
+        val s = live()
+        return forwards.getOrPut("$host:$port") { s.setPortForwardingL("127.0.0.1", 0, host, port) }
+    }
 
     @Volatile var lastOpenMs = 0L
     @Volatile var lastRunMs = 0L
@@ -112,34 +116,7 @@ class UnraidClient(private val server: Server) {
     }
 
     // ---------- Sistema ----------
-    fun sysInfo(): SysInfo {
-        val raw = exec(
-            "cat /etc/unraid-version; echo @@; (uptime -p 2>/dev/null || uptime); echo @@; cat /proc/loadavg; echo @@; " +
-                "grep -E 'MemTotal|MemAvailable' /proc/meminfo; echo @@; grep -E '^mdState' /var/local/emhttp/var.ini; echo @@; " +
-                "df -hP 2>/dev/null",
-        )
-        val p = raw.split("@@").map { it.trim() }
-        fun part(i: Int) = p.getOrElse(i) { "" }
-        val version = Regex("\"([^\"]+)\"").find(part(0))?.groupValues?.get(1) ?: part(0).ifBlank { "?" }
-        val mem = part(3).lines().associate {
-            val (k, v) = it.split(":").let { s -> s[0] to s.getOrElse(1) { "0" } }
-            k to (v.filter(Char::isDigit).toLongOrNull() ?: 0L)
-        }
-        val total = mem["MemTotal"] ?: 1L
-        val used = total - (mem["MemAvailable"] ?: 0L)
-        val arr = Regex("\"([^\"]+)\"").find(part(4))?.groupValues?.get(1) ?: "?"
-        val skip = setOf("/mnt/user0", "/mnt/rootshare")
-        val disks = part(5).lines().drop(1).mapNotNull {
-            val c = it.trim().split(Regex("[ \t]+"))
-            if (c.size < 6) null else DiskUse(c[5], c[1], c[2], c[4].trimEnd('%').toIntOrNull() ?: 0)
-        }.filter { it.mount in setOf("/mnt/user", "/mnt/cache", "/boot") || it.mount.startsWith("/mnt/disks/") }
-            .sortedWith(compareBy({ it.mount.startsWith("/mnt/disks/") }, { it.mount != "/mnt/user" }, { it.mount }))
-        return SysInfo(
-            version, part(1), part(2).split(" ").take(3).joinToString(" "),
-            (used * 100 / total).toInt(), "%.1f / %.1f GB".format(used / 1048576.0, total / 1048576.0),
-            arr, disks,
-        )
-    }
+    fun sysInfo(sensors: Boolean): SysInfo = SysCommand.parse(exec(SysCommand.build(sensors)))
 
     fun power(reboot: Boolean) { exec(if (reboot) "nohup sh -c 'sleep 1; reboot' >/dev/null 2>&1 &" else "nohup sh -c 'sleep 1; poweroff' >/dev/null 2>&1 &") }
 
@@ -147,27 +124,32 @@ class UnraidClient(private val server: Server) {
     fun containers(): List<Container> {
         val out = exec(
             "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}|" +
-                "{{.Label \"net.unraid.docker.icon\"}}|{{.Label \"net.unraid.docker.webui\"}}|{{.Ports}}'" +
+                "{{.Label \"net.unraid.docker.icon\"}}|{{.Label \"net.unraid.docker.webui\"}}|{{.Ports}}" +
+                Folders.LABELS.joinToString("") { "|{{.Label \"$it\"}}" } + "'" +
                 "; echo @@AUTO; cat $AUTOSTART 2>/dev/null" +
                 "; echo @@TPL; grep -ho '<Name>[^<]*</Name>' $TEMPLATES/*.xml 2>/dev/null" +
-                "; echo @@UPD; cat $UPDATES 2>/dev/null",
+                "; echo @@UPD; cat $UPDATES 2>/dev/null" +
+                "; " + Folders.COMMAND,
         )
         // una riga per container: "nome" oppure "nome attesa"
         val auto = out.substringAfter("@@AUTO", "").substringBefore("@@TPL").lines().map { it.trim().substringBefore(' ') }.filter { it.isNotEmpty() }.toSet()
         val templates = out.substringAfter("@@TPL", "").substringBefore("@@UPD").lines()
             .map { it.trim().removePrefix("<Name>").removeSuffix("</Name>") }.toSet()
         // esito dell'ultimo controllo fatto da Unraid: status "false" = c'è un aggiornamento
-        val updates = runCatching { JSONObject(out.substringAfter("@@UPD", "").trim()) }.getOrNull()
+        val updates = runCatching { JSONObject(out.substringAfter("@@UPD", "").substringBefore("@@FOLD").trim()) }.getOrNull()
         fun outdated(image: String): Boolean {
             val tagged = if (':' in image.substringAfterLast('/')) image else "$image:latest"
             val entry = updates?.optJSONObject(tagged) ?: updates?.optJSONObject("library/$tagged")
             return entry?.optString("status") == "false"
         }
-        return out.substringBefore("@@AUTO").lines().mapNotNull {
+        val labels = HashMap<String, Map<String, String>>()
+        val list = out.substringBefore("@@AUTO").lines().mapNotNull {
             val f = it.split("|")
+            if (f.size >= 8) labels[f[1]] = Folders.LABELS.withIndex().associate { (i, label) -> label to f.getOrElse(8 + i) { "" } }
             if (f.size < 8) null else Container(f[0], f[1], f[2], f[3], f[4], icon = f[5], webui = f[6], ports = f[7], autostart = f[1] in auto,
                 template = f[1] in templates, updatable = f[1] in templates && outdated(f[2]))
         }.sortedWith(compareByDescending<Container> { it.running }.thenBy { it.name.lowercase() })
+        return Folders.assign(list, labels, out)
     }
 
     /** Stesso file usato dalla GUI di Unraid. Le righe degli altri container (e le loro attese) restano intatte. */
@@ -292,6 +274,59 @@ class UnraidClient(private val server: Server) {
     }.getOrDefault(emptyMap())
 
     fun docker(action: String, id: String) = exec("docker $action ${q(id)} 2>&1", 60000)
+    private fun checked(cmd: String, timeoutMs: Int): Pair<Boolean, String> {
+        val out = exec("$cmd 2>&1; echo @@EXIT\$?", timeoutMs)
+        return out.contains("@@EXIT0") to out.substringBefore("@@EXIT").trim()
+    }
+
+    /** Come [docker], ma dice con un'eccezione se il comando è fallito. */
+    fun dockerChecked(action: String, id: String) {
+        val (ok, out) = checked("docker $action ${q(id)}", 120_000)
+        if (!ok) error(out)
+    }
+
+    /** Rimuove il container e, se chiesto, anche la sua immagine. */
+    fun remove(ct: Container, image: Boolean) {
+        dockerChecked("rm -f", ct.id)
+        if (!image) return
+        val (ok, out) = checked("docker rmi ${q(ct.image)}", 120_000)
+        if (!ok) error(tr("Container rimosso, ma l'immagine no: ", "Container removed, but not its image: ") + out)
+    }
+
+    // ---------- Cartelle del plugin FolderView ----------
+    private fun foldersFile(f: Folder) = "/boot/config/plugins/${f.plugin}/docker.json"
+    private fun folders(f: Folder) = org.json.JSONObject(exec("cat ${q(foldersFile(f))}"))
+
+    fun folderMembers(f: Folder): List<String> {
+        val a = folders(f).getJSONObject(f.id).optJSONArray("containers") ?: return emptyList()
+        return (0 until a.length()).map { a.getString(it) }
+    }
+
+    /** Riscrive il file del plugin (tenendo una copia di quello di prima): è quello che fa anche la sua pagina web. */
+    private fun changeFolders(f: Folder, change: (org.json.JSONObject) -> Unit) {
+        val json = folders(f)
+        change(json)
+        val path = foldersFile(f)
+        val (ok, out) = checked("cp -- ${q(path)} ${q("$path.unmanager.bak")}", 20_000)
+        if (!ok) error(out)
+        upload(json.toString().byteInputStream(), path)
+    }
+
+    fun saveFolder(f: Folder, name: String, containers: List<String>) = changeFolders(f) {
+        it.getJSONObject(f.id).put("name", name).put("containers", org.json.JSONArray(containers))
+    }
+
+    fun removeFolder(f: Folder) = changeFolders(f) { it.remove(f.id) }
+
+    fun networks() = exec("docker network ls --format '{{.Name}}' 2>/dev/null").lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** Lo stesso controllo del tasto "Check for Updates": lo script di Unraid riscrive il file degli aggiornamenti. */
+    fun checkDockerUpdates() {
+        val (ok, out) = checked("/usr/bin/php -q $SCRIPTS/dockerupdate", 600_000)
+        // se è già in corso un controllo lo script esce senza fare né scrivere nulla
+        if (!ok || "Done" !in out) error(tr("Unraid non ha eseguito il controllo. ", "Unraid did not run the check. ") + out)
+    }
+
     fun dockerLogs(id: String) = exec("docker logs --tail 300 ${q(id)} 2>&1")
 
     // ---------- Plugin (con il comando "plugin" di Unraid) ----------

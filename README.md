@@ -6,14 +6,15 @@ It works over **SSH/SFTP**, so it needs no plugin and works with any Unraid vers
 App Android nativa per gestire un server Unraid dal telefono, via SSH/SFTP: funziona con qualsiasi versione di Unraid.
 
 ## Features
-- **Server**: Unraid version, array state, uptime, load, RAM, `/mnt/user`, `/mnt/cache`, `/boot` and Unassigned Devices disks (tap a disk to browse it); reboot / shut down.
-- **Docker**: list with icons, CPU/RAM, start / stop / restart / pause / remove, logs, open the container's WebUI, autostart; update with live progress and edit ports / paths / variables (containers with an Unraid template).
+- **Server**: customizable dashboard (tiles you can show, hide and reorder): system, CPU/RAM, network, array and parity, disks (tap one to browse it), UPS, Docker and plugin updates, sensors; server name shown instead of the IP; reboot / shut down.
+- **Services**: Jellyfin (who is watching), qBittorrent and Transmission (speed, torrents), Syncthing (sync state, devices). They are found from the containers on the connected server and filled in automatically where possible; you can also add them by hand.
+- **Docker**: list with icons, CPU/RAM, start / stop / restart / pause / remove (optionally with its image), logs, WebUI, autostart; commands for all containers (start, stop, pause, resume, check for updates, update all, add a container); folders from the FolderView plugin with a preview and their own commands; update with live progress and edit ports / paths / variables (containers with an Unraid template).
 - **Apps**: browse and search the Community Applications catalog and install Docker apps or plugins.
 - **Plugins**: installed plugins, check for updates, update, remove, install from a `.plg` link.
 - **VM**: start, shut down, force off (via `virsh`).
 - **Files**: browse, upload, download, rename, delete, move, copy, new folder; open photos and text in the app, stream videos/audio to an external player.
 - **Terminal**: run single commands.
-- Choose which tabs to show.
+- Choose which tabs to show and in which order.
 - Pull to refresh, light/dark/system theme, Italian/English, optional auto-login.
 - Optional update check on launch (from the GitHub releases of this repository), with in-app download.
 

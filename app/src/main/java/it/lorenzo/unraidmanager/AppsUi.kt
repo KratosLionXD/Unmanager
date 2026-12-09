@@ -11,7 +11,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,7 +64,7 @@ fun AppsTab(vm: MainVM) {
             FilterChip(category == null, { category = null }, { Text(tr("Tutte", "All")) })
             categories.forEach { c -> FilterChip(category == c, { category = c }, { Text(c) }) }
         }
-        PullToRefreshBox(vm.loading, { vm.loadApps(force = true) }, Modifier.fillMaxSize(), indicator = {}) {
+        PullBox(vm, { vm.loadApps(force = true) }, Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (shown.isEmpty()) item {
                     Text(

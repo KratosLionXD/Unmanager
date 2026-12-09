@@ -14,7 +14,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /** Lingua corrente: tr("italiano", "english"). */
@@ -34,6 +36,22 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     var autoLogin by mutableStateOf(settings.getBoolean("autologin", false))
     var saved by mutableStateOf(loadServer())
     var hiddenTabs by mutableStateOf(settings.getStringSet("hidden_tabs", emptySet())!!.toSet())
+    private var tabOrder by mutableStateOf(settings.getString("tab_order", "").orEmpty().split(','))
+    /** Tutte le finestre nell'ordine scelto; quelle nuove (di un aggiornamento) vanno in fondo. */
+    val allTabs: List<Tab> get() = tabOrder.mapNotNull { n -> Tab.entries.firstOrNull { it.name == n } }.let { chosen -> chosen + Tab.entries.filter { it !in chosen } }
+    private var tileOrder by mutableStateOf(settings.getString("tiles", "").orEmpty().split(',').filter { it.isNotEmpty() })
+    var hiddenTiles by mutableStateOf((settings.getString("hidden_tiles", null) ?: Tile.Sensors.name).split(',').toSet())
+    var services by mutableStateOf<List<Service>>(emptyList())
+    var serviceData by mutableStateOf<Map<String, ServiceState>>(emptyMap())
+    private var serviceClient: ServiceClient? = null
+    /** Riquadri nell'ordine scelto; quelli nuovi vanno in coda. */
+    val tiles: List<String>
+        get() {
+            val all = Tile.entries.map { it.name } + services.map { it.key }
+            val chosen = tileOrder.filter { it in all }
+            return chosen + all.filter { it !in chosen }
+        }
+    var stale by mutableStateOf(false) // l'ultimo aggiornamento automatico della dashboard è fallito
     var autoUpdate by mutableStateOf(settings.getBoolean("autoupdate", false))
     var update by mutableStateOf<Update?>(null)
     var downloading by mutableStateOf(false)
@@ -78,9 +96,102 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun changeTheme(t: String) { theme = t; settings.edit().putString("theme", t).apply() }
     fun changeAutoLogin(b: Boolean) { autoLogin = b; settings.edit().putBoolean("autologin", b).apply() }
 
+    fun moveTab(tab: Tab, by: Int) {
+        val list = allTabs.toMutableList()
+        val i = list.indexOf(tab)
+        val j = i + by
+        if (j !in list.indices) return
+        list[i] = list[j]; list[j] = tab
+        tabOrder = list.map { it.name }
+        settings.edit().putString("tab_order", tabOrder.joinToString(",")).apply()
+    }
+
     fun showTab(name: String, show: Boolean) {
         hiddenTabs = if (show) hiddenTabs - name else hiddenTabs + name
         settings.edit().putStringSet("hidden_tabs", hiddenTabs).apply()
+    }
+
+    // ---------- Dashboard ----------
+    fun showTile(key: String, show: Boolean) {
+        hiddenTiles = if (show) hiddenTiles - key else hiddenTiles + key
+        settings.edit().putString("hidden_tiles", hiddenTiles.joinToString(",")).apply()
+        if (show) refreshInfo()
+    }
+
+    fun moveTile(key: String, by: Int) {
+        val list = tiles.toMutableList()
+        val i = list.indexOf(key)
+        val j = i + by
+        if (i < 0 || j !in list.indices) return
+        list[i] = list[j]; list[j] = key
+        tileOrder = list
+        settings.edit().putString("tiles", list.joinToString(",")).apply()
+    }
+
+    // ---------- Servizi (Jellyfin, torrent, Syncthing): salvati cifrati, uno per server ----------
+    private fun storeServices(list: List<Service>) {
+        services = list
+        val json = org.json.JSONArray()
+        list.forEach { json.put(it.json()) }
+        prefs().edit().putString("services:${saved.host}", json.toString()).apply()
+    }
+
+    private fun seen() = settings.getStringSet("seen:${saved.host}", emptySet())!!.toSet()
+
+    /** Cerca tra i container i servizi riconosciuti non ancora proposti: quelli tolti a mano non ritornano. */
+    private fun detectServices() = io(busy = false) {
+        if (!detecting.compareAndSet(false, true)) return@io // due ricerche insieme creerebbero doppioni
+        try { addDetected() } finally { detecting.set(false) }
+        pollServices()
+    }
+
+    private val detecting = java.util.concurrent.atomic.AtomicBoolean()
+
+    private fun addDetected() {
+        val cl = c()
+        val found = ServiceDetector.detect(cl, seen())
+        if (client !== cl || found.isEmpty()) return
+        settings.edit().putStringSet("seen:${saved.host}", seen() + found.map { it.id }).apply()
+        // due container dello stesso tipo: si distinguono col nome
+        val fresh = found.filter { f -> services.none { it.id == f.id } }.map { f ->
+            if (services.any { it.type == f.type } || found.count { it.type == f.type } > 1) f.copy(name = "${f.type.title} (${f.id})") else f
+        }
+        storeServices(services + fresh)
+    }
+
+    /** Per il modulo "Aggiungi servizio": cerca di nuovo tra i container quelli di un tipo, anche già proposti. */
+    suspend fun findServices(type: ServiceType): List<Service> = withContext(Dispatchers.IO) {
+        ServiceDetector.detect(c(), emptySet()).filter { it.type == type }
+    }
+
+    fun saveService(s: Service) {
+        storeServices(if (services.any { it.id == s.id }) services.map { if (it.id == s.id) s else it } else services + s)
+        serviceClient?.forget(s.id)
+        serviceData = serviceData - s.id
+        viewModelScope.launch { pollServices() }
+    }
+
+    fun removeService(s: Service) {
+        storeServices(services.filter { it.id != s.id })
+        serviceData = serviceData - s.id
+    }
+
+    suspend fun pollServices() = withContext(Dispatchers.IO) {
+        val reader = serviceClient ?: return@withContext
+        coroutineScope {
+            services.filter { it.ready && it.key !in hiddenTiles && serviceData[it.id]?.locked != true }.forEach { s ->
+                launch {
+                    val state = try {
+                        ServiceState(reader.read(s))
+                    } catch (e: AuthException) {
+                        ServiceState(error = e.message, locked = true)
+                    } catch (e: Exception) {
+                        ServiceState(data = serviceData[s.id]?.data, error = e.message ?: e.toString())
+                    }
+                    synchronized(this@MainVM) { if (serviceClient === reader && s in services) serviceData = serviceData + (s.id to state) }
+                }
+            }
+        }
     }
 
     private fun prefs() = runCatching {
@@ -119,6 +230,9 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 prefs().edit().putString("host", s.host).putInt("port", s.port).putString("user", s.user)
                     .putString("password", s.password).putString("key", s.key).apply()
                 saved = s
+                services = Service.list(prefs().getString("services:${s.host}", "[]") ?: "[]")
+                serviceData = emptyMap()
+                serviceClient = ServiceClient(cl, s.host)
                 connected = true
                 refreshInfo(); refreshFiles("/mnt")
             } catch (e: Exception) {
@@ -131,18 +245,40 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun disconnect() {
         stream?.stop(); stream = null
         client?.close(); client = null; connected = false
-        info = null; containers = emptyList(); vms = emptyList(); plugins = emptyList(); progressOpen = false; listing = Listing("/mnt", emptyList()); term.clear()
+        info = null; stale = false; serviceClient = null; services = emptyList(); serviceData = emptyMap(); containers = emptyList(); vms = emptyList(); plugins = emptyList(); progressOpen = false; listing = Listing("/mnt", emptyList()); term.clear()
     }
 
     /** Esci e dimentica password e chiave salvate. */
     fun logout() {
         disconnect()
-        prefs().edit().remove("password").remove("key").apply()
+        // via anche chiavi e password dei servizi di questo server
+        prefs().edit().remove("password").remove("key").remove("services:${saved.host}").apply()
+        settings.edit().remove("seen:${saved.host}").apply()
         saved = saved.copy(password = "", key = "")
         changeAutoLogin(false)
     }
 
-    fun refreshInfo() = io { info = c().sysInfo() }
+    private fun readInfo() {
+        val cl = c()
+        val i = cl.sysInfo(Tile.Sensors.name !in hiddenTiles)
+        if (client === cl) { info = i; stale = false } // nel frattempo si può essere usciti
+    }
+
+    fun refreshInfo() {
+        io { readInfo() }
+        if (Tile.Docker.name !in hiddenTiles) {
+            io(busy = false) { containers = c().containers() }
+            io(busy = false) { plugins = c().plugins() }
+        }
+        serviceData = serviceData.filterValues { !it.locked } // aggiornando a mano si ritenta
+        detectServices()
+    }
+
+    /** Aggiornamento automatico: silenzioso, senza riga di caricamento né messaggi d'errore. */
+    suspend fun pollInfo() = withContext(Dispatchers.IO) {
+        try { readInfo() } catch (e: Exception) { stale = true }
+    }
+
     fun refreshVms() = io { vms = c().vms() }
     fun refreshDocker() {
         io { containers = c().containers() }.invokeOnCompletion { loadStats() }
@@ -261,7 +397,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     fun docker(action: String, ct: Container) = io {
         val out = c().docker(action, ct.id)
-        if (action.startsWith("rm")) message = tr("Container ${ct.name} rimosso", "Container ${ct.name} removed") else if (out.contains("Error")) message = out.trim()
+        if (out.contains("Error")) message = out.trim()
         containers = c().containers()
         loadStats()
     }
@@ -294,6 +430,108 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+    /** Container e plugin uno dopo l'altro: se uno fallisce si va avanti e alla fine si dice quale. */
+    fun updateContainers(list: List<Container>, pluginList: List<Plugin> = emptyList()) {
+        val total = list.size + pluginList.size
+        if (total == 0) return
+        if (total == 1) { if (list.isEmpty()) updatePlugin(pluginList.first()) else updateContainer(list.first()); return }
+        if (working != null) { message = tr("Attendi che finisca con $working", "Wait for $working to finish"); return }
+        // ogni voce: nome e comando; i plugin per ultimi (quello di Tailscale può far cadere la connessione)
+        val steps: List<Pair<String, ((String) -> Unit) -> Unit>> = list.map { ct ->
+            ct.name to { show: (String) -> Unit ->
+                val log = ProgressLog()
+                c().update(ct.name, ct.running || ct.paused) { if (log.accept(it)) show(log.text()) }
+            }
+        } + pluginList.map { p -> p.name to { show: (String) -> Unit -> c().updatePlugin(p.file, show) } }
+        working = steps.first().first
+        progressTitle = tr("Aggiorno $total elementi", "Updating $total items"); progressText = ""; progressOpen = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var results = ""
+            var ok = 0
+            steps.forEachIndexed { i, (name, run) ->
+                working = name
+                progressTitle = tr("Aggiorno $name (${i + 1} di $total)", "Updating $name (${i + 1} of $total)")
+                progressText = results
+                results += try {
+                    run { progressText = (results + "\n" + it).trim() }
+                    ok++
+                    "✔ $name\n"
+                } catch (e: Exception) {
+                    "✘ $name: ${e.message}\n"
+                }
+            }
+            progressTitle = tr("Aggiornati $ok di $total", "Updated $ok of $total")
+            progressText = results.trim()
+            runCatching { containers = c().containers() }
+            if (pluginList.isNotEmpty()) runCatching { plugins = c().plugins() }
+            working = null
+            loadStats()
+        }
+    }
+
+    fun remove(ct: Container, image: Boolean) = io {
+        try {
+            c().remove(ct, image)
+            message = tr("Container ${ct.name} rimosso", "Container ${ct.name} removed")
+        } finally {
+            containers = c().containers()
+            loadStats()
+        }
+    }
+
+    /** Avvia, ferma, mette in pausa o riprende i container uno alla volta: chi fallisce non ferma gli altri. */
+    fun dockerAll(action: String, list: List<Container>) {
+        if (list.isEmpty()) return
+        val (doing, done) = when (action) {
+            "start" -> tr("Avvio", "Starting") to tr("Avviati", "Started")
+            "stop" -> tr("Fermo", "Stopping") to tr("Fermati", "Stopped")
+            "pause" -> tr("Metto in pausa", "Pausing") to tr("Messi in pausa", "Paused")
+            "restart" -> tr("Riavvio", "Restarting") to tr("Riavviati", "Restarted")
+            else -> tr("Riprendo", "Resuming") to tr("Ripresi", "Resumed")
+        }
+        // Tailscale per ultimo: se la connessione passa da lui, gli altri comandi sono già partiti
+        val ordered = list.sortedBy { "tailscale" in it.image.lowercase() }
+        if (working == null) progressTitle = null // qui non c'è una finestra di avanzamento
+        job(doing, "$done: ${list.size}") {
+            fun run(cts: List<Container>) = cts.mapIndexedNotNull { i, ct ->
+                working = "$doing ${ct.name} (${i + 1}/${cts.size})"
+                try { c().dockerChecked(action, ct.id); null } catch (e: Exception) { ct to (e.message ?: e.toString()) }
+            }
+            var failed = run(ordered)
+            // chi usa la rete di un altro container parte solo dopo di lui: si riprova una volta
+            if (action == "start" && failed.isNotEmpty()) failed = run(failed.map { it.first })
+            if (failed.isNotEmpty()) error("$done: ${list.size - failed.size}/${list.size}\n" + failed.joinToString("\n") { "✘ ${it.first.name}: ${it.second}" })
+        }
+    }
+
+    fun checkDockerUpdates() {
+        if (working != null) { message = tr("Attendi che finisca con $working", "Wait for $working to finish"); return }
+        working = tr("controllo aggiornamenti", "checking for updates")
+        progressTitle = null
+        viewModelScope.launch(Dispatchers.IO) {
+            message = try {
+                c().checkDockerUpdates()
+                containers = c().containers()
+                val n = containers.count { it.updatable }
+                if (n == 0) tr("Nessun aggiornamento trovato", "No updates found") else tr("Aggiornamenti trovati: $n", "Updates found: $n")
+            } catch (e: Exception) {
+                e.message ?: e.toString()
+            }
+            working = null
+            loadStats()
+        }
+    }
+
+    var openFolders by mutableStateOf(emptySet<String>())
+        private set
+    fun toggleFolder(id: String) { openFolders = if (id in openFolders) openFolders - id else openFolders + id }
+
+    fun folderMembers(f: Folder, onResult: (List<String>) -> Unit) = io { onResult(c().folderMembers(f)) }
+    fun saveFolder(f: Folder, name: String, list: List<String>) = io { c().saveFolder(f, name, list); containers = c().containers(); loadStats() }
+    fun removeFolder(f: Folder) = io { c().removeFolder(f); containers = c().containers(); loadStats() }
+
+    fun dockerNetworks(onResult: (List<String>) -> Unit) = io(busy = false) { onResult(c().networks()) }
 
     fun edit(ct: Container) = io { editing = c().template(ct.name) }
 

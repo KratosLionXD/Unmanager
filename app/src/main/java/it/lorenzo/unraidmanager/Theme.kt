@@ -1,5 +1,6 @@
 package it.lorenzo.unraidmanager
 
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -104,9 +105,10 @@ fun UnraidLine(busy: Boolean) {
 
 /** Pulsante della GUI: bordo sfumato, testo arancione maiuscolo. */
 @Composable
-fun UnraidButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+fun UnraidButton(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, small: Boolean = false, onClick: () -> Unit) {
     OutlinedButton(
-        onClick, modifier, enabled = enabled, shape = RoundedCornerShape(4.dp),
+        onClick, if (small) modifier.height(40.dp) else modifier, enabled = enabled,
+        contentPadding = if (small) PaddingValues(horizontal = 4.dp) else ButtonDefaults.ContentPadding, shape = RoundedCornerShape(4.dp),
         border = BorderStroke(2.dp, if (enabled) UnraidGradient else Brush.horizontalGradient(listOf(Color.Gray, Color.Gray))),
-    ) { Text(text.uppercase(), fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp) }
+    ) { Text(text.uppercase(), fontWeight = FontWeight.Bold, fontSize = if (small) 12.5.sp else TextUnit.Unspecified, letterSpacing = if (small) 0.3.sp else 1.5.sp, maxLines = if (small) 1 else Int.MAX_VALUE) }
 }

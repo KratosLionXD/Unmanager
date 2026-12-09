@@ -30,7 +30,6 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -173,9 +172,9 @@ enum class Tab(val it: String, val en: String, val icon: androidx.compose.ui.gra
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(vm: MainVM) {
-    var tab by remember { mutableStateOf(Tab.Home) }
+    var tab by remember { mutableStateOf(vm.allTabs.first { it.name !in vm.hiddenTabs }) } // si apre la prima della barra
     var settings by remember { mutableStateOf(false) }
-    val tabs = Tab.entries.filter { it.name !in vm.hiddenTabs }
+    val tabs = vm.allTabs.filter { it.name !in vm.hiddenTabs }
     if (tab !in tabs) tab = Tab.Home
     LaunchedEffect(tab) {
         when (tab) {
@@ -228,7 +227,7 @@ fun MainScreen(vm: MainVM) {
                     targetState = tab,
                     modifier = Modifier.padding(pad).consumeWindowInsets(pad).imePadding().fillMaxSize(),
                     transitionSpec = {
-                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                        val dir = if (tabs.indexOf(targetState) >= tabs.indexOf(initialState)) 1 else -1
                         (slideInHorizontally(tween(300, easing = EaseOutCubic)) { (it * 0.12f * dir).toInt() } + fadeIn(tween(300, easing = EaseOutCubic))) togetherWith
                             (slideOutHorizontally(tween(300, easing = EaseInCubic)) { (-it * 0.12f * dir).toInt() } + fadeOut(tween(300, easing = EaseInCubic)))
                     },
@@ -401,11 +400,16 @@ fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             Text(tr("Finestre da mostrare", "Tabs to show"), style = MaterialTheme.typography.titleMedium)
-            // la scheda Server resta sempre: è il punto di partenza
-            Tab.entries.filter { it != Tab.Home }.forEach { t ->
+            // la scheda Server si può spostare ma non nascondere: è il punto di partenza
+            val order = vm.allTabs
+            order.forEachIndexed { index, t ->
                 val shown = t.name !in vm.hiddenTabs
-                Row(Modifier.fillMaxWidth().clickable { vm.showTab(t.name, !shown) }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(shown, { vm.showTab(t.name, it) }); Text(t.label)
+                val fixed = t == Tab.Home
+                Row(Modifier.fillMaxWidth().clickable(enabled = !fixed) { vm.showTab(t.name, !shown) }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(shown, { vm.showTab(t.name, it) }, enabled = !fixed)
+                    Text(t.label, Modifier.weight(1f))
+                    IconButton({ vm.moveTab(t, -1) }, enabled = index > 0) { Icon(Icons.Default.KeyboardArrowUp, tr("Su", "Up")) }
+                    IconButton({ vm.moveTab(t, 1) }, enabled = index < order.size - 1) { Icon(Icons.Default.KeyboardArrowDown, tr("Giù", "Down")) }
                 }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -430,70 +434,25 @@ fun SettingsScreen(vm: MainVM, onBack: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun HomeTab(vm: MainVM, onOpenDisk: (String) -> Unit) {
-    val i = vm.info
-    var confirm by remember { mutableStateOf<Boolean?>(null) }
-    PullToRefreshBox(vm.loading, { vm.refreshInfo() }, indicator = {}) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (i == null) { item { Text(tr("Caricamento...", "Loading...")) }; return@LazyColumn }
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(vm.saved.host, style = MaterialTheme.typography.titleLarge)
-                        Text("Unraid ${i.version}")
-                        Text("Array: ${i.arrayState}")
-                        Text(i.uptime)
-                        Text(tr("Carico: ", "Load: ") + i.load)
-                        Spacer(Modifier.height(8.dp))
-                        Text("RAM ${i.memText}")
-                        AnimBar(i.memPct / 100f, Modifier.fillMaxWidth())
-                    }
-                }
-            }
-            items(i.disks, key = { it.mount }) { d ->
-                Card({ onOpenDisk(d.mount) }, Modifier.fillMaxWidth().animateItem()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("${d.mount}  —  ${d.used} / ${d.size} (${d.pct}%)", Modifier.weight(1f))
-                            if (Tab.Files.name !in vm.hiddenTabs) Icon(Icons.Default.ChevronRight, tr("Apri", "Open"))
-                        }
-                        AnimBar(d.pct / 100f, Modifier.fillMaxWidth().padding(top = 6.dp))
-                    }
-                }
-            }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    UnraidButton(tr("Riavvia", "Reboot")) { confirm = true }
-                    UnraidButton(tr("Spegni", "Shut down")) { confirm = false }
-                }
-            }
-        }
-    }
-    confirm?.let { reboot ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text(if (reboot) tr("Riavviare il server?", "Reboot the server?") else tr("Spegnere il server?", "Shut down the server?")) },
-            text = { Text(tr("I container e le VM verranno fermati.", "Containers and VMs will be stopped.")) },
-            confirmButton = { TextButton({ vm.power(reboot); confirm = null }) { Text(tr("Conferma", "Confirm")) } },
-            dismissButton = { TextButton({ confirm = null }) { Text(tr("Annulla", "Cancel")) } },
-        )
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DockerTab(vm: MainVM) {
     val ctx = LocalContext.current
     var rm by remember { mutableStateOf<Container?>(null) }
     var up by remember { mutableStateOf<Container?>(null) }
-    PullToRefreshBox(vm.loading, { vm.refreshDocker() }, indicator = {}) {
+    PullBox(vm, { vm.refreshDocker() }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "commands") { DockerCommands(vm) }
             if (vm.containers.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessun container (o Docker non attivo).", "No containers (or Docker is not running).")) }
-            items(vm.containers, key = { it.id }) { ct ->
+            // prima le cartelle (come in Unraid, se c'è il plugin), poi i container sciolti
+            val rows: List<Any> = vm.containers.mapNotNull { it.folder }.distinct().sortedBy { it.position }.flatMap { f ->
+                listOf<Any>(f) + if (f.id in vm.openFolders) vm.containers.filter { it.folder?.id == f.id } else emptyList()
+            } + vm.containers.filter { it.folder == null }
+            items(rows, key = { if (it is Container) it.id else "folder-" + (it as Folder).id }) { row ->
+                if (row !is Container) { Box(Modifier.animateItem()) { FolderCard(vm, row as Folder) }; return@items }
+                val ct: Container = row
                 val web = vm.webUrl(ct)
-                Card(Modifier.fillMaxWidth().animateItem()) {
+                Card(Modifier.fillMaxWidth().animateItem().padding(start = if (ct.folder != null) 16.dp else 0.dp)) {
                     Column(Modifier.padding(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(44.dp)) {
@@ -547,11 +506,19 @@ fun DockerTab(vm: MainVM) {
         }
     }
     rm?.let { ct ->
+        var image by remember(ct) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { rm = null },
             title = { Text(tr("Rimuovere ${ct.name}?", "Remove ${ct.name}?")) },
-            text = { Text(tr("Il container verrà fermato e rimosso (i dati in /mnt non vengono toccati).", "The container will be stopped and removed (data in /mnt is not touched).")) },
-            confirmButton = { TextButton({ vm.docker("rm -f", ct); rm = null }) { Text(tr("Rimuovi", "Remove")) } },
+            text = {
+                Column {
+                    Text(tr("Il container verrà fermato e rimosso (i dati in /mnt non vengono toccati).", "The container will be stopped and removed (data in /mnt is not touched)."))
+                    Row(Modifier.fillMaxWidth().clickable { image = !image }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(image, { image = it }); Text(tr("Elimina anche l'immagine", "Also delete the image"))
+                    }
+                }
+            },
+            confirmButton = { TextButton({ vm.remove(ct, image); rm = null }) { Text(tr("Rimuovi", "Remove")) } },
             dismissButton = { TextButton({ rm = null }) { Text(tr("Annulla", "Cancel")) } },
         )
     }
@@ -630,7 +597,7 @@ fun TemplateEditor(vm: MainVM, t: Template) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VmTab(vm: MainVM) {
-    PullToRefreshBox(vm.loading, { vm.refreshVms() }, indicator = {}) {
+    PullBox(vm, { vm.refreshVms() }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.vms.isEmpty()) item { Text(if (vm.loading) tr("Caricamento...", "Loading...") else tr("Nessuna VM (o il servizio VM è disattivato).", "No VMs (or the VM service is disabled).")) }
             items(vm.vms, key = { it.name }) { v ->
@@ -655,7 +622,7 @@ fun PluginsTab(vm: MainVM) {
     var rm by remember { mutableStateOf<Plugin?>(null) }
     var up by remember { mutableStateOf<Plugin?>(null) }
     var install by remember { mutableStateOf(false) }
-    PullToRefreshBox(vm.loading, { vm.refreshPlugins() }, indicator = {}) {
+    PullBox(vm, { vm.refreshPlugins() }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -748,7 +715,7 @@ fun FilesTab(vm: MainVM) {
             TipButton(Icons.Default.Upload, tr("Carica un file dal telefono", "Upload a file from the phone")) { pickLauncher.launch(arrayOf("*/*")) }
         }
         HorizontalDivider()
-        PullToRefreshBox(vm.loading, { vm.refreshFiles() }, Modifier.fillMaxSize(), indicator = {}) {
+        PullBox(vm, { vm.refreshFiles() }, Modifier.fillMaxSize()) {
             // entrando in una cartella la lista scorre da destra, risalendo da sinistra; a parità di cartella (aggiornamento) non si muove
             AnimatedContent(
                 targetState = vm.listing,
